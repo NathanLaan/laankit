@@ -775,10 +775,11 @@ impl State {
         );
     }
 
-    /// Stops presenting. The windows are hidden at once, and close when the
-    /// host next draws and drops the presenter. Hiding them matters where a
-    /// covered window isn't drawn (Wayland): the host's window, under a
-    /// full-screen presentation, would never get to close it.
+    /// Stops presenting. The windows close when the host next draws and
+    /// drops the presenter, but where a covered window isn't drawn (Wayland)
+    /// the host's window, under a full-screen presentation, would never get
+    /// to. So the windows get out of its way at once: out of full screen and
+    /// minimized, which every system does, and hidden, which Wayland doesn't.
     fn exit(&mut self, ctx: &egui::Context) {
         self.stopped = true;
         self.actions.push(PresenterAction::Exit);
@@ -786,12 +787,13 @@ impl State {
             s.open = false;
         }
         if !self.embedded {
-            for id in [
-                Presenter::audience_viewport_id(),
-                Presenter::speaker_viewport_id(),
-            ] {
+            let audience = Presenter::audience_viewport_id();
+            ctx.send_viewport_cmd_to(audience, ViewportCommand::Fullscreen(false));
+            for id in [audience, Presenter::speaker_viewport_id()] {
+                ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(true));
                 ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(false));
             }
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
         }
     }
 
