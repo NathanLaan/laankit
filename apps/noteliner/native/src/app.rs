@@ -222,6 +222,10 @@ pub struct NoteLinerApp {
     deck: DeckState,
     /// The running presentation, in its own window.
     presenting: Option<Presenting>,
+    /// The presentation's windows wait for the system's leave to take the
+    /// keyboard (see `hand_over_focus`): asked for at this time, or not yet
+    /// asked for.
+    focus_wait: Option<Option<f64>>,
     /// A deck picked with Present in the FILES pane that is still loading:
     /// its id, and whether the speaker view was asked for.
     present_when_open: Option<(String, bool, DisplayPick)>,
@@ -322,6 +326,7 @@ impl NoteLinerApp {
             tabs: Tabs::default(),
             deck: DeckState::default(),
             presenting: None,
+            focus_wait: None,
             present_when_open: None,
             displays: Vec::new(),
             displays_read: f64::NEG_INFINITY,
@@ -2328,11 +2333,53 @@ impl NoteLinerApp {
             .with_display(display);
         presenter.set_displays(self.displays.clone());
         self.presenting = Some(Presenting::new(id, presenter));
+        // Headless, there is no window system to ask.
+        if cfg!(not(test)) {
+            self.focus_wait = Some(None);
+        }
+    }
+
+    /// Gets the presentation's new window the keyboard. A system that guards
+    /// against windows stealing the focus (most Wayland compositors) opens a
+    /// window an app makes on its own without it, and the presenter's keys
+    /// would go on reaching NoteLiner. NoteLiner has the focus now, since
+    /// you just asked it to present, so it asks the system for a token that
+    /// hands its focus on. The token arrives a frame or more later; the
+    /// window is made with it (egui-winit reads it from the environment, as
+    /// a launcher would pass it). Where no token comes, the window opens
+    /// after [`FOCUS_WAIT_SECS`] anyway.
+    fn hand_over_focus(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let Some(asked) = self.focus_wait else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let Some(since) = asked else {
+            if frame.winit_window().is_none() {
+                self.focus_wait = None;
+                return;
+            }
+            // An older token is no use: it is single-use and short-lived.
+            let _ = frame.take_activation_token();
+            frame.request_activation_token();
+            self.focus_wait = Some(Some(now));
+            ctx.request_repaint();
+            return;
+        };
+        if let Some(token) = frame.take_activation_token() {
+            // Read, and cleared, when the next window is made: this frame.
+            std::env::set_var("XDG_ACTIVATION_TOKEN", token);
+            self.focus_wait = None;
+        } else if now - since > FOCUS_WAIT_SECS {
+            self.focus_wait = None;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Stops presenting: its windows close.
     fn stop_presenting(&mut self) {
         self.presenting = None;
+        self.focus_wait = None;
         self.deck.pane.set_on_screen(None);
     }
 
@@ -2438,6 +2485,10 @@ impl NoteLinerApp {
     /// project closed) or the note is no longer a presentation.
     fn present(&mut self, ctx: &egui::Context) {
         self.present_pending();
+        if self.focus_wait.is_some() {
+            // The windows open once they can take the keyboard.
+            return;
+        }
         let Some(mut running) = self.presenting.take() else {
             return;
         };
@@ -4718,6 +4769,7 @@ impl NoteLinerApp {
 impl eframe::App for NoteLinerApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.read_displays(ui.ctx(), frame);
+        self.hand_over_focus(ui.ctx(), frame);
         self.show(ui);
     }
 
@@ -4738,6 +4790,10 @@ impl eframe::App for NoteLinerApp {
         self.shutdown();
     }
 }
+
+/// How long a presentation's window waits for the system's leave to take
+/// the keyboard before it opens without it.
+const FOCUS_WAIT_SECS: f64 = 0.3;
 
 /// Which display a presentation starts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
