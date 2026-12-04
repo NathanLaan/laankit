@@ -653,7 +653,7 @@ impl NoteLinerApp {
     pub fn presenter_commands(&self) -> Vec<(egui::ViewportId, egui::ViewportCommand)> {
         self.presenting
             .as_ref()
-            .map(|p| p.presenter.commands_sent().to_vec())
+            .map(|p| p.presenter.commands_sent())
             .unwrap_or_default()
     }
 
@@ -2520,10 +2520,10 @@ impl NoteLinerApp {
             .and_then(|p| p.entries.iter().find(|e| e.id == id))
             .map(|e| e.name.clone())
             .unwrap_or_default();
-        let images = SlideImages {
+        let images: noteliner_slides::SharedImages = std::sync::Arc::new(SlideImages {
             ctx: ctx.clone(),
             dir: self.project.as_ref().map(Project::attachments_dir),
-        };
+        });
         let mut keep = true;
         let displays = self.displays.clone();
         let (presenter, deck) = running.parts();

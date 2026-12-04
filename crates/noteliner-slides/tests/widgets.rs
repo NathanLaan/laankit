@@ -187,7 +187,7 @@ fn presenter_keys_navigate_and_escape_exits() {
         .with_context_setup(laankit_egui::fonts::install)
         .build_ui_state(
             move |ui, s: &mut PresenterState| {
-                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.actions.extend(actions);
             },
             state,
@@ -227,7 +227,7 @@ fn presenter_click_advances() {
         .with_context_setup(laankit_egui::fonts::install)
         .build_ui_state(
             move |ui, s: &mut PresenterState| {
-                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.actions.extend(actions);
             },
             state,
@@ -331,7 +331,7 @@ fn presenter_harness(start: usize) -> Harness<'static, PresenterState> {
         .with_context_setup(laankit_egui::fonts::install)
         .build_ui_state(
             move |ui, s: &mut PresenterState| {
-                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.actions.extend(actions);
             },
             state,
@@ -499,4 +499,8 @@ fn presenter_with_one_display_offers_no_move() {
     h.run_steps(2);
     assert!(h.query_by_label("Next display (D)").is_none());
     assert!(h.query_by_label("Next slide").is_some());
+}
+
+fn images() -> noteliner_slides::SharedImages {
+    std::sync::Arc::new(PassThrough)
 }

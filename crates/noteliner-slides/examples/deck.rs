@@ -141,7 +141,13 @@ impl eframe::App for DeckApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(mut presenter) = self.presenter.take() {
-            let actions = presenter.show(&ctx, &self.deck, &self.vars, &self.files);
+            let actions = presenter.show(
+                &ctx,
+                &self.deck,
+                &self.vars,
+                &(std::sync::Arc::new(Files(self.files.0.clone()))
+                    as noteliner_slides::SharedImages),
+            );
             let mut keep = true;
             for action in actions {
                 match action {

@@ -49,7 +49,7 @@ fn harness(start: usize) -> Harness<'static, State> {
                 if s.exited {
                     return;
                 }
-                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.exited |= actions.contains(&PresenterAction::Exit);
                 s.actions.extend(actions);
             },
@@ -237,7 +237,7 @@ fn without_a_speaker_view_nothing_extra_opens() {
         .with_context_setup(laankit_egui::fonts::install)
         .build_ui_state(
             move |ui, s: &mut State| {
-                let a = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let a = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.actions.extend(a);
             },
             state,
@@ -246,4 +246,8 @@ fn without_a_speaker_view_nothing_extra_opens() {
     assert!(!h.state().presenter.speaker_view_open());
     assert!(h.query_by_label("Current slide 1").is_none());
     assert!(h.state().presenter.timer().is_none());
+}
+
+fn images() -> noteliner_slides::SharedImages {
+    std::sync::Arc::new(PassThrough)
 }

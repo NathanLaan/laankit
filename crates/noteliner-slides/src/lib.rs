@@ -28,6 +28,8 @@ pub use deck::{
 };
 pub use edits::{Direction, EditResult, SlideEdit};
 pub use pane::{DeckPreview, PaneAction, SlidesPane};
-pub use presenter::{Display, Nav, Presenter, PresenterAction, Timer, CONTROLS_SECONDS};
+pub use presenter::{
+    Display, Nav, Presenter, PresenterAction, SharedImages, Timer, CONTROLS_SECONDS,
+};
 pub use render::{ImageSource, PassThrough, SlideTheme, SlideView};
 pub use settings::{PresentationSettings, SettingsOutcome};
