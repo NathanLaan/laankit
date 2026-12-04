@@ -63,9 +63,11 @@ pub enum Act {
     MoveSlideUp,
     MoveSlideDown,
     ToggleSpeakerNotes,
-    /// Full-screen presenting (a native addition).
+    /// Presenting, in a full-screen window of its own (a native addition).
     Present,
-    /// Presenting with the speaker view in a second window (a native addition).
+    /// Closes the presentation's windows.
+    StopPresenting,
+    /// Presenting with the speaker view in another window (a native addition).
     PresentWithSpeakerView,
     /// Presenting from slide 1, wherever the caret is.
     PresentFromStart,
@@ -117,6 +119,8 @@ pub struct View {
     /// A folder is selected in the tree.
     pub folder_selected: bool,
     pub is_deck: bool,
+    /// A presentation is running, in its own window.
+    pub presenting: bool,
     /// How many displays are connected (0 when unknown).
     pub displays: usize,
     pub tags_visible: bool,
@@ -588,6 +592,15 @@ pub fn registry() -> Registry<Act, View> {
             .shortcut("F5")
             .when(is_deck),
     );
+    r.register(
+        add(
+            "deck.stopPresenting",
+            "Stop Presenting",
+            "Presentation",
+            Act::StopPresenting,
+        )
+        .when(|v| project_open(v) && v.presenting),
+    );
     // Shift+F5 here starts at slide 1, since F5 starts at the caret's slide.
     r.register(
         add(
@@ -933,6 +946,7 @@ pub fn shortcut_list() -> Vec<ShortcutEntry> {
         ("Alt+MouseWheelUp", "Zoom Canvas In", "Diagram"),
         ("Alt+MouseWheelDown", "Zoom Canvas Out", "Diagram"),
         ("Shift+MouseWheel", "Pan Canvas Sideways", "Diagram"),
+        ("F2", "Rename Selected File or Folder", "File"),
     ] {
         list.push(ShortcutEntry {
             keys: keys.into(),
@@ -1105,6 +1119,7 @@ mod tests {
             "Ctrl+,",
             "Ctrl+Shift+I",
             "F1",
+            "F2",
             "Ctrl+K",
         ] {
             assert!(keys.iter().any(|x| x == k), "missing {k}");

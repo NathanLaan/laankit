@@ -53,6 +53,8 @@ pub struct SlidesPane {
     rename: Option<Rename>,
     /// The slide being dragged (1-based).
     drag: Option<usize>,
+    /// The slide a running presentation of this deck is showing (1-based).
+    on_screen: Option<usize>,
 }
 
 struct Rename {
@@ -62,6 +64,12 @@ struct Rename {
 }
 
 impl SlidesPane {
+    /// Marks the slide a running presentation of this deck is showing
+    /// (1-based), or none. Set it before [`Self::show`].
+    pub fn set_on_screen(&mut self, index: Option<usize>) {
+        self.on_screen = index;
+    }
+
     /// Draws the pane. `active` is the slide holding the caret
     /// ([`crate::slide_at_line`]).
     pub fn show(
@@ -145,9 +153,15 @@ impl SlidesPane {
         };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
         let is_active = active == Some(slide.index);
+        let on_screen = self.on_screen == Some(slide.index);
         let label = match &slide.title {
             Some(t) => format!("Slide {} — {t}", slide.index),
             None => format!("Slide {}", slide.index),
+        };
+        let label = if on_screen {
+            format!("{label}, on screen")
+        } else {
+            label
         };
         resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, is_active, &label));
 
@@ -188,6 +202,16 @@ impl SlidesPane {
             );
             if !renaming {
                 paint_meta(ui, meta, slide);
+            }
+            if on_screen {
+                // The slide the audience sees.
+                painter.text(
+                    pos2(rect.right() - 8.0, rect.bottom() - 6.0),
+                    Align2::RIGHT_BOTTOM,
+                    laankit_egui::icons::DISPLAY,
+                    laankit_egui::icons::font(11.0),
+                    p.accent,
+                );
             }
             if self.drag == Some(slide.index) {
                 painter.rect_filled(rect, 0.0, p.bg_base.gamma_multiply(0.6));

@@ -1,6 +1,7 @@
-//! Phase 5 of the editor/slides/rich-text plan in the app: presenting with the speaker view
-//! (headless: the speaker view is embedded, no real window opens or goes full screen), and math
-//! in the preview typeset by Typst through the app's exporter.
+//! Presenting in the app, headless: the presentation and the speaker view are panels in the
+//! app's window (no real window opens or goes full screen), and the presentation has the
+//! keyboard after a click on it, as its own window would. Also math in the preview, typeset by
+//! Typst through the app's exporter.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -60,7 +61,7 @@ fn open_deck(tmp: &Path) -> Harness<'static, NoteLinerApp> {
 fn present_with_speaker_view_and_end() {
     let tmp = tempfile::tempdir().unwrap();
     let mut h = open_deck(tmp.path());
-    // The toolbar offers both while a deck is open.
+    // The toolbar offers both while a presentation is open.
     h.get_by_label("Present (F5)");
     h.get_by_label("Present with Speaker View (Alt+F5)");
     let ctx = h.ctx.clone();
@@ -373,9 +374,153 @@ fn presenting_on_a_chosen_display_is_remembered() {
     h.state_mut()
         .apply_for_test(&ctx, Act::PresentOnWindowDisplay);
     h.run_steps(2);
-    assert_eq!(h.state().presenting_display(), None);
+    assert_eq!(h.state().presenting_display(), Some(0), "NoteLiner's");
     stop(&mut h);
     assert_eq!(h.state().remembered_display_for_test(), None);
+
+    // With none remembered, F5 opens on a display NoteLiner is not on, so
+    // both are in view, and remembers nothing.
+    h.state_mut().apply_for_test(&ctx, Act::Present);
+    h.run_steps(2);
+    assert_eq!(h.state().presenting_display(), Some(1));
+    stop(&mut h);
+    assert_eq!(h.state().remembered_display_for_test(), None);
+}
+
+/// The keyboard goes to NoteLiner's window, as a click on it does.
+fn to_noteliner(h: &mut Harness<'static, NoteLinerApp>) {
+    h.state_mut().set_presentation_keyboard(false);
+    h.run_steps(2);
+}
+
+fn present(h: &mut Harness<'static, NoteLinerApp>) {
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_for_test(&ctx, Act::Present);
+    h.run_steps(2);
+    assert!(h.state().presenting());
+}
+
+/// The presentation is a window of its own: NoteLiner's window is not moved
+/// or resized, the note can be edited under it, and NoteLiner's keys work.
+#[test]
+fn a_presentation_shows_edits_as_they_are_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = open_deck(tmp.path());
+    if let Some(l) = h.state_mut().layout_mut() {
+        l.show_slides = true;
+    }
+    h.run_steps(2);
+    present(&mut h);
+    assert_eq!(h.state().presenting_slides(), Some(2));
+    h.get_by_label("Slide 1 of 2");
+    // The Slides pane marks the slide on screen.
+    h.get_by_label("Slide 1 — One, on screen");
+
+    // In NoteLiner's window, the presenter's keys are not its own.
+    to_noteliner(&mut h);
+    h.key_press(Key::PageDown);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().presenting_slide(), Some(1));
+
+    // Type a third slide at the end of the note.
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::End);
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    h.get_by_role(Role::MultilineTextInput)
+        .type_text("## Three");
+    h.run_steps(3);
+    assert!(h.state().editor_text().contains("## Three"));
+    assert_eq!(h.state().presenting_slides(), Some(3));
+    assert_eq!(h.state().presenting_slide(), Some(1));
+    h.get_by_label("Slide 1 of 3");
+    // The edit is saved as any other.
+    let file = tmp.path().join("notes/talk.md");
+    wait_for(&mut h, "the autosave", move |_| {
+        std::fs::read_to_string(&file).is_ok_and(|s| s.contains("## Three"))
+    });
+    assert!(h.state().presenting());
+
+    // NoteLiner's shortcuts work: Ctrl+Shift+G hides the Slides pane.
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::G);
+    h.run_steps(3);
+    assert!(h.query_by_label("Slide 1 — One, on screen").is_none());
+
+    // F5 on the deck already presenting brings it to the front, where it
+    // was; Shift+F5 moves it to the first slide.
+    h.state_mut().set_presentation_keyboard(true);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    assert_eq!(h.state().presenting_slide(), Some(3));
+    to_noteliner(&mut h);
+    h.key_press(Key::F5);
+    h.run_steps(3);
+    assert_eq!(h.state().presenting_slide(), Some(3));
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(2);
+    assert_eq!(h.state().presenting_slide(), Some(2), "it has the keyboard");
+    to_noteliner(&mut h);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, Key::F5);
+    h.run_steps(3);
+    assert_eq!(h.state().presenting_slide(), Some(1));
+
+    // Nothing was sent to NoteLiner's own window.
+    assert!(h
+        .state()
+        .presenter_commands()
+        .iter()
+        .all(|(id, _)| *id != egui::ViewportId::ROOT));
+    stop(&mut h);
+}
+
+/// The presentation holds on to its note: another note can be opened beside
+/// it. It stops with Stop Presenting, when its tab closes, and when the note
+/// is no longer a presentation.
+#[test]
+fn a_presentation_carries_on_until_it_is_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = open_deck(tmp.path());
+    let ctx = h.ctx.clone();
+    let talk = h.state().editor_file_id().expect("Talk is open");
+    present(&mut h);
+    // The toolbar's button stops it now.
+    assert!(h.query_by_label("Present (F5)").is_none());
+    h.get_by_label("Stop Presenting");
+
+    // Another note in the editor: Talk is still on screen.
+    to_noteliner(&mut h);
+    open_note(&mut h, "Plain");
+    assert!(h.state().presenting());
+    assert_eq!(h.state().presenting_id(), Some(talk.as_str()));
+    assert_eq!(h.state().presenting_slides(), Some(2));
+    h.get_by_label("Slide 1 of 2");
+    // The palette has Stop Presenting whatever is open.
+    h.state_mut().apply_for_test(&ctx, Act::StopPresenting);
+    h.run_steps(2);
+    assert!(!h.state().presenting());
+
+    // Closing the presentation's tab stops it.
+    open_note(&mut h, "Talk");
+    present(&mut h);
+    to_noteliner(&mut h);
+    h.state_mut().apply_for_test(&ctx, Act::CloseTab);
+    h.run_steps(3);
+    assert!(!h.state().presenting());
+
+    // Convert to Note stops it.
+    open_note(&mut h, "Talk");
+    wait_for(&mut h, "the deck", |a| a.deck_slides() == Some(2));
+    present(&mut h);
+    to_noteliner(&mut h);
+    h.state_mut().apply_for_test(&ctx, Act::ConvertToNote);
+    wait_for(&mut h, "the note", |a| a.deck_slides().is_none());
+    h.run_steps(2);
+    assert!(!h.state().presenting());
 }
 
 /// Save to PowerPoint is a presentation's, not a note's. It writes a file

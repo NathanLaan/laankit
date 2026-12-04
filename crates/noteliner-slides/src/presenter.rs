@@ -1,35 +1,42 @@
-//! Presenting: the deck full screen, one slide at a time, optionally with a
-//! speaker view in a second window. The Svelte build has no presenter (its
-//! plan called for a detached window later); this is the native take.
+//! Presenting: the deck in a full-screen window of its own, one slide at a
+//! time, optionally with a speaker view in another window. The host's window
+//! is left as it is, so the deck can be edited while it is presented: hand
+//! [`Presenter::show`] the deck as it is now, every frame.
 //!
-//! **Audience view.** A foreground layer over the whole window, which goes
-//! full screen while presenting (and is restored after, unless it already
-//! was). Its keys are consumed so the host's shortcuts don't also fire.
-//! Moving the mouse shows a small bar of controls at the bottom (previous,
+//! **Audience view.** A native window (an egui *immediate* viewport,
+//! [`Presenter::audience_viewport_id`]) that opens full screen. Its keys are
+//! read from its own input, so the host's window keeps its shortcuts. Moving
+//! the mouse over it shows a small bar of controls at the bottom (previous,
 //! next, the slide number and Exit) for [`CONTROLS_SECONDS`]; the pointer is
-//! hidden with it. F11 leaves full screen and returns to it without
-//! stopping, to present in a window.
+//! hidden with it. F11 makes it an ordinary window and full screen again.
+//! Closing the window stops presenting.
 //!
-//! **Speaker view** ([`Presenter::with_speaker_view`]). A second native
-//! window (an egui *immediate* viewport) with the current slide, the next
-//! slide, the current slide's notes (rendered Markdown), an elapsed timer and
-//! the clock. Both windows take the same keys and show the same slide: there
-//! is one [`Presenter`], and the speaker window is drawn from it in the same
-//! frame. An immediate viewport, rather than a deferred one, keeps it that
-//! way: a deferred viewport runs on its own schedule and would need the deck,
-//! the slide index and the timer shared behind locks.
+//! **Speaker view** ([`Presenter::with_speaker_view`]). Another native
+//! window with the current slide, the next slide, the current slide's notes
+//! (rendered Markdown), an elapsed timer and the clock. Both windows take the
+//! same keys and show the same slide: there is one [`Presenter`], and both
+//! windows are drawn from it in the host's frame. Immediate viewports, rather
+//! than deferred ones, keep it that way: a deferred viewport runs on its own
+//! schedule and would need the deck, the slide index and the timer shared
+//! behind locks.
 //!
 //! *Placement.* The host lists the displays ([`Presenter::set_displays`],
-//! from the window: egui itself doesn't list them). With two or more, the
-//! audience window goes full screen on the one asked for
-//! ([`Presenter::with_display`]), or on the one it is on, and **D** moves it
-//! to the next display (`ViewportCommand::SetMonitor`). The speaker window
-//! opens as a normal window: drag it to the presenter's display. Where the
-//! system reports window positions (not Wayland), **X** ("Swap displays")
-//! moves the full-screen audience window to the display the speaker window
-//! is on and the speaker window to where the audience window was. Exiting
-//! restores the main window's place and full-screen state, and closes the
-//! speaker window. Closing the speaker window keeps presenting.
+//! from its window: egui itself doesn't list them). The audience window
+//! opens full screen on the one asked for ([`Presenter::with_display`]), or
+//! where the system puts a new window, and **D** moves it to the next display
+//! (`ViewportCommand::SetMonitor`). The speaker window opens as a normal
+//! window: drag it to the presenter's display. Where the system reports
+//! window positions (not Wayland), **X** ("Swap displays") moves the
+//! full-screen audience window to the display the speaker window is on and
+//! the speaker window to where the audience window was. Closing the speaker
+//! window keeps presenting.
+//!
+//! *Without a second window.* Where egui embeds viewports (a backend that
+//! can't open another window, and the headless tests), both views are panels
+//! over the host's window. The audience panel then has the keyboard after a
+//! click on it and loses it to a click elsewhere
+//! ([`Presenter::has_keyboard`]): the host skips its own shortcuts while it
+//! does.
 //!
 //! | Key                                               | Does                    |
 //! |---------------------------------------------------|-------------------------|
@@ -40,7 +47,7 @@
 //! | T / R                                             | Pause or resume / reset the timer (speaker view) |
 //! | X                                                 | Swap displays (speaker view) |
 //! | D                                                 | Move to the next display (two or more displays) |
-//! | F11                                               | Leave or return to full screen, still presenting |
+//! | F11                                               | An ordinary window, or full screen again |
 //! | Escape                                            | Stop presenting         |
 
 use std::collections::HashMap;
@@ -71,6 +78,10 @@ const PREVIOUS: [Key; 5] = [
 ];
 /// The speaker window's size when it opens.
 const SPEAKER_SIZE: [f32; 2] = [1000.0, 640.0];
+/// The audience window's size out of full screen (F11).
+const AUDIENCE_SIZE: [f32; 2] = [1280.0, 720.0];
+/// The audience panel's size at most, where viewports are embedded.
+const EMBEDDED_AUDIENCE: [f32; 2] = [480.0, 300.0];
 /// At most this many viewport commands are kept in [`Presenter::commands_sent`].
 const COMMAND_LOG: usize = 64;
 
@@ -86,7 +97,7 @@ pub struct Display {
     pub name: Option<String>,
     /// Its size in pixels.
     pub size: [u32; 2],
-    /// The audience window is on it.
+    /// The host's window is on it.
     pub current: bool,
 }
 
@@ -108,7 +119,7 @@ pub enum PresenterAction {
     /// The presentation was moved to this display (its index) while
     /// presenting; e.g. to remember the choice.
     DisplayChosen(usize),
-    /// The slide shown changed (1-based); e.g. to move the editor caret.
+    /// The slide shown changed (1-based); e.g. to mark it in a list.
     Changed(usize),
     /// Stop presenting: drop the [`Presenter`].
     Exit,
@@ -125,7 +136,7 @@ pub enum Nav {
     ToggleTimer,
     ResetTimer,
     SwapDisplays,
-    /// Out of full screen, or back into it, without stopping.
+    /// An ordinary window, or full screen again, without stopping.
     ToggleFullscreen,
     /// To the next display in the list.
     NextDisplay,
@@ -191,8 +202,6 @@ impl Timer {
 struct Speaker {
     open: bool,
     timer: Option<Timer>,
-    /// Whether the displays were swapped (so exiting moves the main window back).
-    swapped: bool,
     /// The speaker window's outer rect, as last seen.
     outer: Option<Rect>,
     /// The notes' rich-text view (scroll position and layout cache).
@@ -204,21 +213,19 @@ impl std::fmt::Debug for Speaker {
         f.debug_struct("Speaker")
             .field("open", &self.open)
             .field("timer", &self.timer)
-            .field("swapped", &self.swapped)
             .field("outer", &self.outer)
             .finish_non_exhaustive()
     }
 }
 
 /// A running presentation. Keep it while presenting and call [`Presenter::show`]
-/// every frame, after the rest of the UI.
+/// every frame, after the rest of the UI. Dropping it closes its windows.
 #[derive(Clone, Debug)]
 pub struct Presenter {
     /// 1-based.
     index: usize,
     notes: bool,
     started: bool,
-    was_fullscreen: bool,
     /// Whether the audience window is full screen now (F11 changes it).
     fullscreen: bool,
     /// When the mouse last moved over the audience view (egui's clock).
@@ -227,8 +234,21 @@ pub struct Presenter {
     displays: Vec<Display>,
     /// The display the audience window was sent to (an index), if it was.
     display: Option<usize>,
-    /// The main window's outer rect before presenting (restored after a swap).
-    root_outer: Option<Rect>,
+    /// The display the audience window opens on: set once, when presenting
+    /// starts, since it is part of the window's builder.
+    opens_on: Option<usize>,
+    /// The audience window's outer rect, as last seen.
+    outer: Option<Rect>,
+    /// What both windows are built from (the host's app id and icon).
+    window: ViewportBuilder,
+    /// The audience window's title.
+    title: String,
+    /// The views are panels over the host's window (see the module docs).
+    embedded: bool,
+    /// Embedded: the audience panel has the keyboard.
+    keyboard: bool,
+    /// Bring the audience window to the front on the next frame.
+    front: bool,
     speaker: Option<Speaker>,
     sent: Vec<(ViewportId, ViewportCommand)>,
 }
@@ -240,12 +260,17 @@ impl Presenter {
             index: start.max(1),
             notes: false,
             started: false,
-            was_fullscreen: false,
             fullscreen: false,
             last_move: None,
             displays: Vec::new(),
             display: None,
-            root_outer: None,
+            opens_on: None,
+            outer: None,
+            window: ViewportBuilder::default(),
+            title: "Presentation".into(),
+            embedded: false,
+            keyboard: false,
+            front: false,
             speaker: None,
             sent: Vec::new(),
         }
@@ -256,11 +281,22 @@ impl Presenter {
         self.speaker = on.then(|| Speaker {
             open: true,
             timer: None,
-            swapped: false,
             outer: None,
             notes: Arc::default(),
         });
         self
+    }
+
+    /// What the windows are built from: the host's app id and icon, so they
+    /// group with its window. The presenter sets their titles and sizes.
+    pub fn with_window(mut self, builder: ViewportBuilder) -> Self {
+        self.window = builder;
+        self
+    }
+
+    /// The audience window's title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
     }
 
     /// The slide on screen (1-based).
@@ -268,13 +304,37 @@ impl Presenter {
         self.index
     }
 
+    /// Shows slide `index` (1-based; clamped to the deck when next shown).
+    pub fn go_to(&mut self, index: usize) {
+        self.index = index.max(1);
+    }
+
+    /// Brings the audience window to the front, with the keyboard.
+    pub fn bring_to_front(&mut self) {
+        self.front = true;
+    }
+
+    /// Whether the presenter's keys come from the host's own input: only
+    /// where viewports are embedded, while the audience panel has the
+    /// keyboard. The host skips its shortcuts while this holds.
+    pub fn has_keyboard(&self) -> bool {
+        self.embedded && self.keyboard
+    }
+
+    /// Embedded: gives the audience panel the keyboard, or takes it away
+    /// (as a click on the panel, or elsewhere, does).
+    pub fn set_keyboard(&mut self, on: bool) {
+        self.keyboard = on;
+    }
+
     /// Whether the speaker notes are showing on the audience view.
     pub fn notes_visible(&self) -> bool {
         self.notes
     }
 
-    /// Goes full screen on the display at `index` rather than the one the
-    /// window is on. Ignored unless [`Self::set_displays`] lists it.
+    /// Opens full screen on the display at `index` rather than where the
+    /// system puts a new window. Ignored unless [`Self::set_displays`] lists
+    /// it.
     pub fn with_display(mut self, index: Option<usize>) -> Self {
         self.display = index;
         self
@@ -296,25 +356,13 @@ impl Presenter {
         self.displays.len() >= 2
     }
 
-    /// Full screen on `self.display` if it is listed, or where the window is.
-    fn enter_fullscreen(&mut self, ctx: &egui::Context) {
-        let target = self
-            .display
-            .filter(|i| self.can_move() && self.displays.iter().any(|d| d.index == *i));
-        self.display = target;
-        match target {
-            Some(i) => self.send(ctx, ViewportId::ROOT, ViewportCommand::SetMonitor(i)),
-            None => self.send(ctx, ViewportId::ROOT, ViewportCommand::Fullscreen(true)),
-        }
-        self.fullscreen = true;
-    }
-
     /// Moves the audience window to the display after the one it is on.
     /// Returns the display's index.
     fn next_display(&mut self, ctx: &egui::Context) -> Option<usize> {
         if !self.can_move() {
             return None;
         }
+        // Not sent anywhere: it opened beside the host's window, most likely.
         let here = self
             .display
             .or_else(|| self.displays.iter().find(|d| d.current).map(|d| d.index));
@@ -325,7 +373,11 @@ impl Presenter {
         };
         let index = self.displays[next].index;
         self.display = Some(index);
-        self.send(ctx, ViewportId::ROOT, ViewportCommand::SetMonitor(index));
+        self.send(
+            ctx,
+            Self::audience_viewport_id(),
+            ViewportCommand::SetMonitor(index),
+        );
         self.fullscreen = true;
         Some(index)
     }
@@ -356,11 +408,17 @@ impl Presenter {
         &self.sent
     }
 
+    /// The audience window's viewport id.
+    pub fn audience_viewport_id() -> ViewportId {
+        ViewportId::from_hash_of("noteliner-presentation")
+    }
+
     /// The speaker window's viewport id.
     pub fn speaker_viewport_id() -> ViewportId {
         ViewportId::from_hash_of("noteliner-speaker-view")
     }
 
+    /// Draws the windows for this frame, from the deck as it is now.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -372,52 +430,43 @@ impl Presenter {
         let now = ctx.input(|i| i.time);
         if !self.started {
             self.started = true;
-            self.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            self.root_outer = ctx.input(|i| i.viewport().outer_rect);
-            let asked = self.display.is_some();
-            if !self.was_fullscreen || asked {
-                self.enter_fullscreen(ctx);
-            }
+            self.embedded = ctx.embed_viewports();
+            self.opens_on = self
+                .display
+                .filter(|i| self.can_move() && self.displays.iter().any(|d| d.index == *i));
+            self.display = self.opens_on;
             self.fullscreen = true;
+            // A new window takes the keyboard; so does the panel.
+            self.front = self.embedded;
             if let Some(s) = &mut self.speaker {
                 s.timer = Some(Timer::started(now));
+            }
+        }
+        if std::mem::take(&mut self.front) {
+            if self.embedded {
+                self.keyboard = true;
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            } else {
+                self.send(ctx, Self::audience_viewport_id(), ViewportCommand::Focus);
             }
         }
         let total = deck.slides.len();
         let before = self.index;
         self.index = self.index.clamp(1, total.max(1));
 
-        let mut navs = read_keys(ctx, false);
-        let moved = ctx.input(|i| {
-            i.events
-                .iter()
-                .any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)))
-        });
-        if moved {
-            self.last_move = Some(now);
+        if self.embedded && ctx.input(|i| i.pointer.any_pressed()) {
+            // A click on a panel gives it the keyboard; one elsewhere takes it.
+            let at = ctx.input(|i| i.pointer.interact_pos());
+            let speaker = self.speaker_view_open();
+            self.keyboard = at.is_some_and(|p| {
+                embedded_audience(ctx).contains(p) || (speaker && embedded_speaker(ctx).contains(p))
+            });
         }
-        let controls = self.controls_visible(now);
-        let shown = audience(
-            ctx,
-            deck,
-            vars,
-            images,
-            self.index,
-            self.notes,
-            controls.then_some(self.can_move()),
-        );
-        navs.extend(shown.navs);
-        if shown.over_controls {
-            // Resting on the bar keeps it.
-            self.last_move = Some(now);
-        }
-        if let Some(t) = self.last_move.filter(|_| controls) {
-            // Wake up to hide the bar.
-            let left = (CONTROLS_SECONDS - (now - t)).max(0.0) + 0.05;
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-        } else {
-            ctx.set_cursor_icon(egui::CursorIcon::None);
-        }
+        let mut navs = self.audience_window(ctx, deck, vars, images, now);
         if self.speaker_view_open() {
             navs.extend(self.speaker_window(ctx, deck, vars, images, now));
         }
@@ -427,7 +476,7 @@ impl Presenter {
 
         for nav in navs {
             if nav == Nav::Exit {
-                self.exit(ctx);
+                self.exit();
                 out.push(PresenterAction::Exit);
                 return out;
             }
@@ -474,17 +523,20 @@ impl Presenter {
             }
             Nav::SwapDisplays => self.swap_displays(ctx),
             Nav::ToggleFullscreen => {
-                if self.fullscreen {
-                    self.fullscreen = false;
-                    self.send(ctx, ViewportId::ROOT, ViewportCommand::Fullscreen(false));
-                } else {
-                    self.enter_fullscreen(ctx);
-                }
+                // Back to full screen where the window is now: it may have
+                // been dragged to another display.
+                self.fullscreen = !self.fullscreen;
+                let on = self.fullscreen;
+                self.send(
+                    ctx,
+                    Self::audience_viewport_id(),
+                    ViewportCommand::Fullscreen(on),
+                );
             }
             Nav::NextDisplay => {
                 self.next_display(ctx);
             }
-            Nav::Exit => self.exit(ctx),
+            Nav::Exit => self.exit(),
             _ => {}
         }
     }
@@ -492,38 +544,28 @@ impl Presenter {
     /// Moves the full-screen audience window to the speaker window's display
     /// and the speaker window to where the audience window was.
     fn swap_displays(&mut self, ctx: &egui::Context) {
-        let root = ctx.input(|i| i.viewport().outer_rect);
-        let Some(speaker) = self.speaker.as_mut() else {
+        let Some(speaker) = self.speaker.as_ref() else {
             return;
         };
-        let (Some(root), Some(other)) = (root, speaker.outer) else {
+        let (Some(audience), Some(other)) = (self.outer, speaker.outer) else {
             return; // Positions unknown (e.g. Wayland): nothing to swap to.
         };
-        speaker.swapped = !speaker.swapped;
-        let id = Self::speaker_viewport_id();
-        self.send(ctx, ViewportId::ROOT, ViewportCommand::Fullscreen(false));
+        let id = Self::audience_viewport_id();
+        self.send(ctx, id, ViewportCommand::Fullscreen(false));
+        self.send(ctx, id, ViewportCommand::OuterPosition(other.min));
+        self.send(ctx, id, ViewportCommand::Fullscreen(true));
+        self.fullscreen = true;
+        // Which display that is isn't known: D starts from the host's again.
+        self.display = None;
         self.send(
             ctx,
-            ViewportId::ROOT,
-            ViewportCommand::OuterPosition(other.min),
+            Self::speaker_viewport_id(),
+            ViewportCommand::OuterPosition(audience.min),
         );
-        self.send(ctx, ViewportId::ROOT, ViewportCommand::Fullscreen(true));
-        self.fullscreen = true;
-        self.send(ctx, id, ViewportCommand::OuterPosition(root.min));
     }
 
-    /// Stops presenting: the main window back to its place and state. The
-    /// speaker window closes because it's no longer shown.
-    fn exit(&mut self, ctx: &egui::Context) {
-        if self.fullscreen != self.was_fullscreen {
-            let was = self.was_fullscreen;
-            self.send(ctx, ViewportId::ROOT, ViewportCommand::Fullscreen(was));
-            self.fullscreen = was;
-        }
-        let swapped = self.speaker.as_ref().is_some_and(|s| s.swapped);
-        if let (true, Some(r)) = (swapped, self.root_outer) {
-            self.send(ctx, ViewportId::ROOT, ViewportCommand::OuterPosition(r.min));
-        }
+    /// Stops presenting. The windows close because they are no longer shown.
+    fn exit(&mut self) {
         if let Some(s) = &mut self.speaker {
             s.open = false;
         }
@@ -537,6 +579,72 @@ impl Presenter {
         }
     }
 
+    /// The audience window for this frame; returns the steps taken in it.
+    fn audience_window(
+        &mut self,
+        ctx: &egui::Context,
+        deck: &Deck,
+        vars: &HashMap<String, String>,
+        images: &dyn ImageSource,
+        now: f64,
+    ) -> Vec<Nav> {
+        let mut builder = self
+            .window
+            .clone()
+            .with_title(self.title.clone())
+            .with_inner_size(AUDIENCE_SIZE)
+            .with_min_inner_size([320.0, 180.0])
+            .with_fullscreen(true);
+        if let Some(i) = self.opens_on {
+            builder = builder.with_monitor(i);
+        }
+        let view = Audience {
+            index: self.index,
+            notes: self.notes,
+            can_move: self.can_move(),
+            last_move: self.last_move,
+            now,
+        };
+        if self.embedded {
+            let panel = embedded_audience(ctx);
+            let keys = self.keyboard;
+            let (navs, last_move) = egui::Area::new(Id::unique("noteliner-presenter"))
+                .order(Order::Foreground)
+                .fixed_pos(panel.min)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(panel.size(), Sense::hover());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                        view.show(ui, rect, deck, vars, images, keys, true)
+                    })
+                    .inner
+                })
+                .inner;
+            self.last_move = last_move;
+            return navs;
+        }
+        let id = Self::audience_viewport_id();
+        let (mut navs, last_move, outer, closed) =
+            ctx.show_viewport_immediate(id, builder, |ui, class| {
+                let rect = ui.max_rect();
+                let (navs, last_move) = view.show(ui, rect, deck, vars, images, true, false);
+                let (outer, closed) = if class == ViewportClass::Immediate {
+                    ui.input(|i| (i.viewport().outer_rect, i.viewport().close_requested()))
+                } else {
+                    (None, false)
+                };
+                (navs, last_move, outer, closed)
+            });
+        self.last_move = last_move;
+        if outer.is_some() {
+            self.outer = outer;
+        }
+        if closed {
+            // Closing the audience window stops presenting.
+            navs.push(Nav::Exit);
+        }
+        navs
+    }
+
     /// The speaker window for this frame; returns the steps taken in it.
     fn speaker_window(
         &mut self,
@@ -547,7 +655,9 @@ impl Presenter {
         now: f64,
     ) -> Vec<Nav> {
         let id = Self::speaker_viewport_id();
-        let builder = ViewportBuilder::default()
+        let builder = self
+            .window
+            .clone()
             .with_title("Speaker View")
             .with_inner_size(SPEAKER_SIZE)
             .with_min_inner_size([480.0, 320.0]);
@@ -555,7 +665,7 @@ impl Presenter {
         let timer = self.timer();
         let bar = SpeakerBar {
             // Swapping needs window positions, which Wayland doesn't report.
-            swap: ctx.input(|i| i.viewport().outer_rect).is_some() || ctx.embed_viewports(),
+            swap: self.outer.is_some() || self.embedded,
             next_display: self.can_move(),
         };
         let notes = self
@@ -563,25 +673,29 @@ impl Presenter {
             .as_ref()
             .map(|s| s.notes.clone())
             .unwrap_or_default();
+        // Embedded, the keys are the host's unless a panel has the keyboard.
+        let keys = !self.embedded || self.keyboard;
         let draw = |ui: &mut Ui| {
-            let mut navs = read_keys(ui.ctx(), true);
+            let mut navs = if keys {
+                read_keys(ui.ctx(), true)
+            } else {
+                Vec::new()
+            };
             let mut notes = notes.lock().unwrap_or_else(|e| e.into_inner());
             speaker_ui(
                 ui, deck, vars, images, index, timer, now, bar, &mut notes, &mut navs,
             );
             navs
         };
-        let (navs, outer, closed) = if ctx.embed_viewports() {
+        let (navs, outer, closed) = if self.embedded {
             // No second window (tests, or a backend without multiple viewports): the speaker
-            // view as a panel above the audience view, bottom right.
-            let screen = ctx.content_rect();
-            let size = egui::Vec2::from(SPEAKER_SIZE).min(screen.size() * 0.9);
-            let pos = screen.right_bottom() - size - vec2(16.0, 16.0);
+            // view as a panel, bottom right.
+            let panel = embedded_speaker(ctx);
             let navs = egui::Area::new(Id::unique("noteliner-speaker-embedded"))
                 .order(Order::Tooltip)
-                .fixed_pos(pos)
+                .fixed_pos(panel.min)
                 .show(ctx, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(panel.size(), Sense::hover());
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), draw)
                         .inner
                 })
@@ -641,6 +755,23 @@ fn read_keys(ctx: &egui::Context, speaker: bool) -> Vec<Nav> {
     })
 }
 
+/// Where the audience panel goes when viewports are embedded: top right.
+fn embedded_audience(ctx: &egui::Context) -> Rect {
+    let screen = ctx.content_rect();
+    let size = egui::Vec2::from(EMBEDDED_AUDIENCE).min(screen.size() * 0.45);
+    Rect::from_min_size(
+        pos2(screen.right() - size.x - 16.0, screen.top() + 56.0),
+        size,
+    )
+}
+
+/// Where the speaker panel goes when viewports are embedded: bottom right.
+fn embedded_speaker(ctx: &egui::Context) -> Rect {
+    let screen = ctx.content_rect();
+    let size = egui::Vec2::from(SPEAKER_SIZE).min(screen.size() * 0.9);
+    Rect::from_min_size(screen.right_bottom() - size - vec2(16.0, 16.0), size)
+}
+
 /// What happened on the audience view this frame.
 struct Shown {
     /// A click on the slide, or a button of the controls.
@@ -649,10 +780,83 @@ struct Shown {
     over_controls: bool,
 }
 
-/// The audience view over the whole window. `controls` draws the bar of
-/// buttons at the bottom, with a Next display button when it holds `true`.
+/// What the audience view draws from, for one frame.
+#[derive(Clone, Copy)]
+struct Audience {
+    index: usize,
+    notes: bool,
+    can_move: bool,
+    last_move: Option<f64>,
+    now: f64,
+}
+
+impl Audience {
+    /// The view in `rect`, with its keys (when `keys`), its controls and the
+    /// hidden pointer. `panel`: `rect` is part of a window, so only the
+    /// pointer over it counts. Returns the steps taken and when the mouse
+    /// last moved.
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        self,
+        ui: &mut Ui,
+        rect: Rect,
+        deck: &Deck,
+        vars: &HashMap<String, String>,
+        images: &dyn ImageSource,
+        keys: bool,
+        panel: bool,
+    ) -> (Vec<Nav>, Option<f64>) {
+        let now = self.now;
+        let mut navs = if keys {
+            read_keys(ui.ctx(), false)
+        } else {
+            Vec::new()
+        };
+        let over = !panel
+            || ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| rect.contains(p));
+        let moved = over
+            && ui.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)))
+            });
+        let mut last_move = if moved { Some(now) } else { self.last_move };
+        let controls = last_move.is_some_and(|t| now - t < CONTROLS_SECONDS);
+        let shown = audience(
+            ui,
+            rect,
+            deck,
+            vars,
+            images,
+            self.index,
+            self.notes,
+            controls.then_some(self.can_move),
+        );
+        navs.extend(shown.navs);
+        if shown.over_controls {
+            // Resting on the bar keeps it.
+            last_move = Some(now);
+        }
+        if let Some(t) = last_move.filter(|_| controls) {
+            // Wake up to hide the bar.
+            let left = (CONTROLS_SECONDS - (now - t)).max(0.0) + 0.05;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else if over {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        }
+        (navs, last_move)
+    }
+}
+
+/// The audience view in `rect`. `controls` draws the bar of buttons at the
+/// bottom, with a Next display button when it holds `true`.
+#[allow(clippy::too_many_arguments)]
 fn audience(
-    ctx: &egui::Context,
+    ui: &mut Ui,
+    rect: Rect,
     deck: &Deck,
     vars: &HashMap<String, String>,
     images: &dyn ImageSource,
@@ -661,76 +865,70 @@ fn audience(
     controls: Option<bool>,
 ) -> Shown {
     let total = deck.slides.len();
-    let screen = ctx.content_rect();
-    egui::Area::new(Id::unique("noteliner-presenter"))
-        .order(Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
-            match deck.slide(index) {
-                Some(slide) => {
-                    let view = SlideView::new(slide, &deck.config)
-                        .total(total)
-                        .vars(vars)
-                        .images(images);
-                    let notes_h = if notes && !slide.notes.is_empty() {
-                        rect.height() * 0.22
-                    } else {
-                        0.0
-                    };
-                    let area =
-                        Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - notes_h));
-                    view.paint(ui, fit(area, view.aspect()));
-                    if notes_h > 0.0 {
-                        notes_panel(
-                            ui,
-                            Rect::from_min_max(pos2(rect.left(), area.bottom()), rect.max),
-                            &slide.notes,
-                        );
-                    }
-                }
-                None => {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "No slides to present. Press Escape.",
-                        FontId::proportional(24.0),
-                        Color32::from_gray(160),
-                    );
-                }
-            }
-            // The counter grows with the screen, so it stays legible on a projector.
-            let counter = (rect.height() / 50.0).clamp(14.0, 40.0);
-            ui.painter().text(
-                rect.right_bottom() - vec2(counter * 1.2, counter),
-                Align2::RIGHT_BOTTOM,
-                format!("{} / {}", index.min(total), total),
-                FontId::proportional(counter),
-                Color32::from_white_alpha(110),
-            );
-            resp.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
-                    format!("Slide {} of {total}", index.min(total)),
-                )
-            });
-            // Drawn after the slide's own response, so a click on a button
-            // is the button's and doesn't also move to the next slide.
-            let mut shown = Shown {
-                navs: Vec::new(),
-                over_controls: false,
+    let resp = ui.allocate_rect(rect, Sense::click());
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    ui.set_clip_rect(rect);
+    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+    match deck.slide(index) {
+        Some(slide) => {
+            let view = SlideView::new(slide, &deck.config)
+                .total(total)
+                .vars(vars)
+                .images(images);
+            let notes_h = if notes && !slide.notes.is_empty() {
+                rect.height() * 0.22
+            } else {
+                0.0
             };
-            if let Some(displays) = controls {
-                shown = controls_bar(ui, rect, index.min(total), total, displays);
+            let area = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - notes_h));
+            view.paint(ui, fit(area, view.aspect()));
+            if notes_h > 0.0 {
+                notes_panel(
+                    ui,
+                    Rect::from_min_max(pos2(rect.left(), area.bottom()), rect.max),
+                    &slide.notes,
+                );
             }
-            if resp.clicked() {
-                shown.navs.push(Nav::Next);
-            }
-            shown
-        })
-        .inner
+        }
+        None => {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "No slides",
+                FontId::proportional((rect.height() / 30.0).clamp(14.0, 24.0)),
+                Color32::from_gray(160),
+            );
+        }
+    }
+    // The counter grows with the screen, so it stays legible on a projector.
+    let counter = (rect.height() / 50.0).clamp(14.0, 40.0);
+    ui.painter().text(
+        rect.right_bottom() - vec2(counter * 1.2, counter),
+        Align2::RIGHT_BOTTOM,
+        format!("{} / {}", index.min(total), total),
+        FontId::proportional(counter),
+        Color32::from_white_alpha(110),
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("Slide {} of {total}", index.min(total)),
+        )
+    });
+    // Drawn after the slide's own response, so a click on a button
+    // is the button's and doesn't also move to the next slide.
+    let mut shown = Shown {
+        navs: Vec::new(),
+        over_controls: false,
+    };
+    if let Some(displays) = controls {
+        shown = controls_bar(ui, rect, index.min(total), total, displays);
+    }
+    if resp.clicked() {
+        shown.navs.push(Nav::Next);
+    }
+    shown
 }
 
 /// The audience view's controls: previous, the slide number, next, Exit and
@@ -1123,43 +1321,63 @@ mod tests {
     }
 
     /// Swapping moves the audience window to the speaker window's place (full screen there) and
-    /// the speaker window to the audience window's; ending puts the main window back.
+    /// the speaker window to the audience window's. The host's window is never sent a command.
     #[test]
-    fn swap_displays_and_restore_on_exit() {
+    fn swap_displays_leaves_the_hosts_window_alone() {
         let ctx = egui::Context::default();
-        let root = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
+        let audience_at = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
         let speaker_at = Rect::from_min_size(pos2(1920.0, 100.0), vec2(1000.0, 640.0));
-        let mut input = egui::RawInput::default();
-        input
-            .viewports
-            .entry(ViewportId::ROOT)
-            .or_default()
-            .outer_rect = Some(root);
         let mut p = Presenter::new(1).with_speaker_view(true);
-        p.root_outer = Some(root);
+        p.outer = Some(audience_at);
         p.speaker.as_mut().unwrap().outer = Some(speaker_at);
-        ctx.run_ui(input, |ui| {
-            p.apply(ui.ctx(), Nav::SwapDisplays, 3, 0.0);
-            p.apply(ui.ctx(), Nav::Exit, 3, 0.0);
-        })
-        .drop_without_applying_deltas();
+        p.apply(&ctx, Nav::SwapDisplays, 3, 0.0);
+        p.apply(&ctx, Nav::ToggleFullscreen, 3, 0.0);
+        p.apply(&ctx, Nav::Exit, 3, 0.0);
+        let audience = Presenter::audience_viewport_id();
         let speaker = Presenter::speaker_viewport_id();
         assert_eq!(
             p.commands_sent(),
             [
-                (ViewportId::ROOT, ViewportCommand::Fullscreen(false)),
-                (
-                    ViewportId::ROOT,
-                    ViewportCommand::OuterPosition(speaker_at.min)
-                ),
-                (ViewportId::ROOT, ViewportCommand::Fullscreen(true)),
-                (speaker, ViewportCommand::OuterPosition(root.min)),
-                // Exit: out of full screen, back to where it was.
-                (ViewportId::ROOT, ViewportCommand::Fullscreen(false)),
-                (ViewportId::ROOT, ViewportCommand::OuterPosition(root.min)),
+                (audience, ViewportCommand::Fullscreen(false)),
+                (audience, ViewportCommand::OuterPosition(speaker_at.min)),
+                (audience, ViewportCommand::Fullscreen(true)),
+                (speaker, ViewportCommand::OuterPosition(audience_at.min)),
+                // F11: an ordinary window. Exit sends nothing.
+                (audience, ViewportCommand::Fullscreen(false)),
             ]
         );
+        assert!(p
+            .commands_sent()
+            .iter()
+            .all(|(id, _)| *id != ViewportId::ROOT));
+        assert!(!p.fullscreen());
         assert!(!p.speaker_view_open());
+    }
+
+    #[test]
+    fn the_next_display_starts_from_the_hosts() {
+        let ctx = egui::Context::default();
+        let display = |index: usize, current: bool| Display {
+            index,
+            name: None,
+            size: [1920, 1080],
+            current,
+        };
+        let mut p = Presenter::new(1);
+        // One display: nowhere to move to.
+        p.set_displays(vec![display(0, true)]);
+        assert_eq!(p.next_display(&ctx), None);
+        p.set_displays(vec![display(0, true), display(1, false)]);
+        assert_eq!(p.next_display(&ctx), Some(1));
+        assert_eq!(p.next_display(&ctx), Some(0));
+        let audience = Presenter::audience_viewport_id();
+        assert_eq!(
+            p.commands_sent(),
+            [
+                (audience, ViewportCommand::SetMonitor(1)),
+                (audience, ViewportCommand::SetMonitor(0)),
+            ]
+        );
     }
 
     #[test]

@@ -338,13 +338,17 @@ fn presenter_harness(start: usize) -> Harness<'static, PresenterState> {
         )
 }
 
+/// A point on the audience view, which is a panel at the top right here
+/// (viewports are embedded in the tests).
+const ON_SLIDE: egui::Pos2 = egui::pos2(600.0, 120.0);
+
 #[test]
 fn presenter_controls_show_on_mouse_movement_and_hide() {
     let mut h = presenter_harness(1);
     h.run();
     // Nothing but the slide until the mouse moves.
     assert!(h.query_by_label("Next slide").is_none());
-    h.hover_at(egui::pos2(100.0, 100.0));
+    h.hover_at(ON_SLIDE);
     h.run_steps(2);
     assert!(
         h.get_by_label("Previous slide")
@@ -362,7 +366,7 @@ fn presenter_controls_show_on_mouse_movement_and_hide() {
     assert_eq!(h.state().presenter.index(), 1);
 
     // Away from the bar, it goes after three seconds without movement.
-    h.hover_at(egui::pos2(100.0, 100.0));
+    h.hover_at(ON_SLIDE);
     h.run_steps(2);
     assert!(h.query_by_label("Next slide").is_some());
     for _ in 0..(noteliner_slides::CONTROLS_SECONDS as usize * 60 + 30) {
@@ -371,7 +375,7 @@ fn presenter_controls_show_on_mouse_movement_and_hide() {
     assert!(h.query_by_label("Next slide").is_none());
 
     // Exit does what Escape does.
-    h.hover_at(egui::pos2(120.0, 100.0));
+    h.hover_at(ON_SLIDE + egui::vec2(20.0, 0.0));
     h.run_steps(2);
     h.get_by_label("Stop presenting").click();
     h.run_steps(2);
@@ -380,10 +384,12 @@ fn presenter_controls_show_on_mouse_movement_and_hide() {
 
 #[test]
 fn presenter_f11_leaves_and_returns_to_full_screen() {
-    use egui::{ViewportCommand, ViewportId};
+    use egui::ViewportCommand::Fullscreen;
     let mut h = presenter_harness(1);
     h.run();
+    // It opens full screen: that is in its window's builder, not a command.
     assert!(h.state().presenter.fullscreen());
+    assert!(audience_commands(&h).is_empty());
     h.key_press(Key::F11);
     h.run();
     assert!(!h.state().presenter.fullscreen());
@@ -391,28 +397,11 @@ fn presenter_f11_leaves_and_returns_to_full_screen() {
     h.key_press(Key::F11);
     h.run();
     assert!(h.state().presenter.fullscreen());
-    let sent: Vec<_> = h
-        .state()
-        .presenter
-        .commands_sent()
-        .iter()
-        .filter(|(id, _)| *id == ViewportId::ROOT)
-        .map(|(_, c)| c.clone())
-        .collect();
-    assert_eq!(
-        sent,
-        [
-            ViewportCommand::Fullscreen(true),
-            ViewportCommand::Fullscreen(false),
-            ViewportCommand::Fullscreen(true),
-        ]
-    );
-    // Stopping in a window sends nothing more: it was not full screen before.
-    h.key_press(Key::F11);
-    h.run();
+    assert_eq!(audience_commands(&h), [Fullscreen(false), Fullscreen(true)]);
+    // Stopping sends nothing: the window closes.
     h.key_press(Key::Escape);
     h.run();
-    assert_eq!(h.state().presenter.commands_sent().len(), 4);
+    assert_eq!(h.state().presenter.commands_sent().len(), 2);
 }
 
 fn two_displays() -> Vec<noteliner_slides::Display> {
@@ -432,12 +421,12 @@ fn two_displays() -> Vec<noteliner_slides::Display> {
     ]
 }
 
-fn root_commands(h: &Harness<'static, PresenterState>) -> Vec<egui::ViewportCommand> {
-    h.state()
-        .presenter
-        .commands_sent()
-        .iter()
-        .filter(|(id, _)| *id == egui::ViewportId::ROOT)
+/// The commands sent to the audience window. None may go to the host's.
+fn audience_commands(h: &Harness<'static, PresenterState>) -> Vec<egui::ViewportCommand> {
+    let sent = h.state().presenter.commands_sent();
+    assert!(sent.iter().all(|(id, _)| *id != egui::ViewportId::ROOT));
+    sent.iter()
+        .filter(|(id, _)| *id == Presenter::audience_viewport_id())
         .map(|(_, c)| c.clone())
         .collect()
 }
@@ -457,53 +446,56 @@ fn presenter_starts_on_the_chosen_display_and_d_moves_to_the_next() {
     *p = Presenter::new(1).with_display(Some(1));
     p.set_displays(two_displays());
     h.run();
-    assert_eq!(root_commands(&h), [SetMonitor(1)]);
+    // The window opens there: no command is needed.
     assert_eq!(h.state().presenter.display(), Some(1));
+    assert!(audience_commands(&h).is_empty());
 
     // D wraps to the first display, and tells the host.
     h.key_press(Key::D);
     h.run();
-    assert_eq!(root_commands(&h), [SetMonitor(1), SetMonitor(0)]);
+    assert_eq!(audience_commands(&h), [SetMonitor(0)]);
     assert_eq!(
         h.state().actions,
         [PresenterAction::DisplayChosen(0)],
         "still presenting"
     );
 
-    // F11 into a window and back returns to the chosen display.
+    // F11 into a window and back is full screen where the window is.
     h.key_press(Key::F11);
     h.run();
     h.key_press(Key::F11);
     h.run();
-    assert_eq!(root_commands(&h)[2..], [Fullscreen(false), SetMonitor(0)]);
+    assert_eq!(
+        audience_commands(&h)[1..],
+        [Fullscreen(false), Fullscreen(true)]
+    );
 
     // The controls offer the move too.
-    h.hover_at(egui::pos2(100.0, 100.0));
+    h.hover_at(ON_SLIDE);
     h.run_steps(2);
     h.get_by_label("Next display (D)").click();
     h.run_steps(2);
-    assert_eq!(root_commands(&h).last(), Some(&SetMonitor(1)));
+    assert_eq!(audience_commands(&h).last(), Some(&SetMonitor(1)));
 
     h.key_press(Key::Escape);
     h.run();
-    assert_eq!(root_commands(&h).last(), Some(&Fullscreen(false)));
+    assert_eq!(audience_commands(&h).len(), 4, "stopping sends nothing");
 }
 
 #[test]
 fn presenter_with_one_display_offers_no_move() {
-    use egui::ViewportCommand::Fullscreen;
     let mut h = presenter_harness(1);
     let p = &mut h.state_mut().presenter;
     // A remembered display that isn't connected is ignored.
     *p = Presenter::new(1).with_display(Some(1));
     p.set_displays(two_displays()[..1].to_vec());
     h.run();
-    assert_eq!(root_commands(&h), [Fullscreen(true)]);
+    assert_eq!(h.state().presenter.display(), None);
     h.key_press(Key::D);
     h.run();
-    assert_eq!(root_commands(&h), [Fullscreen(true)]);
+    assert!(audience_commands(&h).is_empty());
     assert!(h.state().actions.is_empty());
-    h.hover_at(egui::pos2(100.0, 100.0));
+    h.hover_at(ON_SLIDE);
     h.run_steps(2);
     assert!(h.query_by_label("Next display (D)").is_none());
     assert!(h.query_by_label("Next slide").is_some());

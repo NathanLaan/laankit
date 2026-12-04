@@ -34,7 +34,7 @@ use crate::backend::{
 };
 use crate::commands::{self, Act, View};
 use crate::config::{LastFilePosition, Layout, Paths, Prefs, Recent};
-use crate::deck::{self, DeckState, SlideImages};
+use crate::deck::{self, DeckState, Presenting, SlideImages};
 use blockliner_egui::dialogs::colour::{self as colour_dialog, ColourAction};
 use blockliner_egui::dialogs::export::{self as export_dialog, ExportAction, ExportState};
 use blockliner_egui::export as diagram_export;
@@ -220,6 +220,8 @@ pub struct NoteLinerApp {
     tabs: Tabs,
     /// The open deck and the slides widgets.
     deck: DeckState,
+    /// The running presentation, in its own window.
+    presenting: Option<Presenting>,
     /// A deck picked with Present in the FILES pane that is still loading:
     /// its id, and whether the speaker view was asked for.
     present_when_open: Option<(String, bool, DisplayPick)>,
@@ -319,6 +321,7 @@ impl NoteLinerApp {
             diagram_export_dir: None,
             tabs: Tabs::default(),
             deck: DeckState::default(),
+            presenting: None,
             present_when_open: None,
             displays: Vec::new(),
             displays_read: f64::NEG_INFINITY,
@@ -617,7 +620,36 @@ impl NoteLinerApp {
 
     #[cfg(test)]
     pub fn presenting(&self) -> bool {
-        self.deck.presenter.is_some()
+        self.presenting.is_some()
+    }
+
+    /// The note being presented.
+    #[cfg(test)]
+    pub fn presenting_id(&self) -> Option<&str> {
+        self.presenting.as_ref().map(|p| p.id.as_str())
+    }
+
+    /// How many slides the presentation has now.
+    #[cfg(test)]
+    pub fn presenting_slides(&self) -> Option<usize> {
+        self.presenting.as_ref().map(|p| p.deck().slides.len())
+    }
+
+    /// Gives the presentation the keyboard, or takes it away, as a click on
+    /// it or on NoteLiner's window does.
+    #[cfg(test)]
+    pub fn set_presentation_keyboard(&mut self, on: bool) {
+        if let Some(p) = &mut self.presenting {
+            p.presenter.set_keyboard(on);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn presenter_commands(&self) -> Vec<(egui::ViewportId, egui::ViewportCommand)> {
+        self.presenting
+            .as_ref()
+            .map(|p| p.presenter.commands_sent().to_vec())
+            .unwrap_or_default()
     }
 
     /// The connected displays, as a window would report them.
@@ -629,7 +661,7 @@ impl NoteLinerApp {
     /// The display the presentation was sent to, and the remembered one.
     #[cfg(test)]
     pub fn presenting_display(&self) -> Option<usize> {
-        self.deck.presenter.as_ref().and_then(|p| p.display())
+        self.presenting.as_ref().and_then(|p| p.presenter.display())
     }
 
     #[cfg(test)]
@@ -640,15 +672,14 @@ impl NoteLinerApp {
     /// The slide on screen while presenting (1-based).
     #[cfg(test)]
     pub fn presenting_slide(&self) -> Option<usize> {
-        self.deck.presenter.as_ref().map(|p| p.index())
+        self.presenting.as_ref().map(|p| p.presenter.index())
     }
 
     #[cfg(test)]
     pub fn speaker_view_open(&self) -> bool {
-        self.deck
-            .presenter
+        self.presenting
             .as_ref()
-            .is_some_and(|p| p.speaker_view_open())
+            .is_some_and(|p| p.presenter.speaker_view_open())
     }
 
     #[cfg(test)]
@@ -693,6 +724,7 @@ impl NoteLinerApp {
             has_selection: p.is_some_and(|p| p.selected.is_some()),
             folder_selected: p.is_some_and(|p| p.selected_folder.is_some()),
             is_deck: self.is_deck(),
+            presenting: self.presenting.is_some(),
             displays: self.displays.len(),
             tags_visible: p.is_some_and(|p| p.layout.show_tags),
             tabs: self.tabs.len(),
@@ -2240,38 +2272,77 @@ impl NoteLinerApp {
         self.apply_slide_edit(result);
     }
 
-    /// Starts presenting the open deck at slide `start` (1-based), or at the
-    /// caret's slide.
+    /// Presents the open deck in its own window, from slide `start`
+    /// (1-based) or the caret's slide. A deck already presenting comes to
+    /// the front, and moves to `start` if it was given; it starts again only
+    /// to change its display or to add the speaker view.
     fn start_presenting(&mut self, start: Option<usize>, speaker: bool, pick: DisplayPick) {
         self.present_when_open = None;
         self.update_deck();
         let Some(total) = self.deck.deck().map(|d| d.slides.len()) else {
             return;
         };
+        let Some(id) = self.editor.file_id().map(str::to_string) else {
+            return;
+        };
         if total == 0 {
             return;
+        }
+        let mut start = start;
+        let mut speaker = speaker;
+        if let Some(p) = self.presenting.as_mut().filter(|p| p.id == id) {
+            let again =
+                pick != DisplayPick::Remembered || (speaker && !p.presenter.speaker_view_open());
+            if !again {
+                if let Some(i) = start {
+                    p.presenter.go_to(i);
+                }
+                p.presenter.bring_to_front();
+                return;
+            }
+            start = start.or(Some(p.presenter.index()));
+            speaker |= p.presenter.speaker_view_open();
         }
         let start = start
             .or_else(|| self.deck.active(self.editor.body_line().max(1)))
             .unwrap_or(1)
             .clamp(1, total);
         let display = match pick {
-            DisplayPick::Remembered => self.remembered_display(),
+            DisplayPick::Remembered => self.remembered_display().or_else(|| self.other_display()),
             DisplayPick::Index(i) => {
                 self.remember_display(Some(i));
                 self.displays.iter().any(|d| d.index == i).then_some(i)
             }
             DisplayPick::Window => {
                 self.remember_display(None);
-                None
+                self.displays.iter().find(|d| d.current).map(|d| d.index)
             }
         };
+        // The windows group with NoteLiner's in the taskbar.
+        let window = egui::ViewportBuilder::default()
+            .with_app_id(crate::APP_ID)
+            .with_icon(crate::app_icon());
         let mut presenter = noteliner_slides::Presenter::new(start)
+            .with_window(window)
             .with_speaker_view(speaker)
             .with_display(display);
         presenter.set_displays(self.displays.clone());
-        self.deck.presenter = Some(presenter);
-        self.palette = None;
+        self.presenting = Some(Presenting::new(id, presenter));
+    }
+
+    /// Stops presenting: its windows close.
+    fn stop_presenting(&mut self) {
+        self.presenting = None;
+        self.deck.pane.set_on_screen(None);
+    }
+
+    /// With two or more displays, one NoteLiner's window is not on: the
+    /// presentation opens there, so NoteLiner stays in view beside it.
+    fn other_display(&self) -> Option<usize> {
+        if self.displays.len() < 2 || !self.displays.iter().any(|d| d.current) {
+            return None;
+        }
+        self.displays.iter().find(|d| !d.current).map(|d| d.index)
     }
 
     /// The remembered display's place in the list, if it is connected and
@@ -2362,19 +2433,40 @@ impl NoteLinerApp {
         }
     }
 
-    /// The presenter, over everything, while presenting.
+    /// The presentation's windows for this frame, from its note as it is
+    /// now. It stops when the note's tab is gone (closed, deleted, or the
+    /// project closed) or the note is no longer a presentation.
     fn present(&mut self, ctx: &egui::Context) {
         self.present_pending();
-        let Some(mut presenter) = self.deck.presenter.take() else {
+        let Some(mut running) = self.presenting.take() else {
             return;
         };
-        let Some(deck) = self.deck.deck().cloned() else {
-            return;
+        let id = running.id.clone();
+        let on_tab = self.project.is_some() && self.tabs.contains(&id);
+        // The note is in the editor, or in its background tab. A tab not
+        // read yet has nothing newer than the deck already shown.
+        let is_deck = if self.editor.file_id() == Some(id.as_str()) {
+            running.update(
+                self.editor.version(),
+                self.editor.text(),
+                self.editor.frontmatter().get("presentation"),
+            )
+        } else {
+            match self.tabs.editors_mut().find(|e| e.file_id() == Some(&id)) {
+                Some(e) => {
+                    running.update(e.version(), e.text(), e.frontmatter().get("presentation"))
+                }
+                None => true,
+            }
         };
+        if !on_tab || !is_deck {
+            self.deck.pane.set_on_screen(None);
+            return;
+        }
         let name = self
             .project
             .as_ref()
-            .and_then(Project::selected_entry)
+            .and_then(|p| p.entries.iter().find(|e| e.id == id))
             .map(|e| e.name.clone())
             .unwrap_or_default();
         let images = SlideImages {
@@ -2382,20 +2474,31 @@ impl NoteLinerApp {
             dir: self.project.as_ref().map(Project::attachments_dir),
         };
         let mut keep = true;
-        presenter.set_displays(self.displays.clone());
-        for a in presenter.show(ctx, &deck, &deck::vars(&name), &images) {
+        let displays = self.displays.clone();
+        let (presenter, deck) = running.parts();
+        presenter.set_title(format!("{name} - NoteLiner Presentation"));
+        presenter.set_displays(displays);
+        let mut chosen = None;
+        for a in presenter.show(ctx, deck, &deck::vars(&name), &images) {
             match a {
-                PresenterAction::DisplayChosen(i) => self.remember_display(Some(i)),
-                PresenterAction::Changed(i) => {
-                    if let Some(s) = deck.slides.iter().find(|s| s.index == i) {
-                        self.editor.scroll_to_line(s.source_range.from_line);
-                    }
-                }
+                PresenterAction::DisplayChosen(i) => chosen = Some(i),
+                // The editor stays where it is: the Slides pane marks the
+                // slide on screen.
+                PresenterAction::Changed(_) => {}
                 PresenterAction::Exit => keep = false,
             }
         }
+        if let Some(i) = chosen {
+            self.remember_display(Some(i));
+        }
+        // The Slides pane shows the editor's deck: mark it if that is the
+        // one presented.
+        let shown = keep && self.editor.file_id() == Some(id.as_str());
+        self.deck
+            .pane
+            .set_on_screen(shown.then(|| running.presenter.index()));
         if keep {
-            self.deck.presenter = Some(presenter);
+            self.presenting = Some(running);
         }
     }
 
@@ -2656,6 +2759,7 @@ impl NoteLinerApp {
             | Act::MoveSlideDown
             | Act::ToggleSpeakerNotes => self.slide_command(act),
             Act::Present => self.start_presenting(None, false, DisplayPick::Remembered),
+            Act::StopPresenting => self.stop_presenting(),
             Act::PresentWithSpeakerView => {
                 self.start_presenting(None, true, DisplayPick::Remembered);
             }
@@ -3049,8 +3153,13 @@ impl NoteLinerApp {
         self.update_editor_inputs();
         self.update_deck();
         self.diagram.editor.begin_frame(&ctx);
-        // While presenting, the presenter owns the keyboard.
-        if self.deck.presenter.is_none() {
+        // The presentation reads its keys in its own window. Where it is a
+        // panel in this one, it has them after a click on it.
+        let presenting_keys = self
+            .presenting
+            .as_ref()
+            .is_some_and(|p| p.presenter.has_keyboard());
+        if !presenting_keys {
             self.dispatch_keys(&ctx);
         }
         self.wheel_zoom(&ctx);
@@ -3146,6 +3255,10 @@ impl NoteLinerApp {
             .map(|p| p.layout.clone())
             .unwrap_or_default();
         let is_deck = self.is_deck();
+        let presenting_this = self
+            .presenting
+            .as_ref()
+            .is_some_and(|p| self.editor.file_id() == Some(p.id.as_str()));
         let is_diagram = self.diagram_active();
         let (can_undo, can_redo) = if self.diagram_active() {
             let v = self.diagram.editor.view();
@@ -3280,7 +3393,16 @@ impl NoteLinerApp {
                                 l.show_slides,
                                 Act::ToggleSlides,
                             ),
-                            (icons::CIRCLE_PLAY, "Present (F5)", false, Act::Present),
+                            if presenting_this {
+                                (
+                                    icons::CIRCLE_PLAY,
+                                    "Stop Presenting",
+                                    true,
+                                    Act::StopPresenting,
+                                )
+                            } else {
+                                (icons::CIRCLE_PLAY, "Present (F5)", false, Act::Present)
+                            },
                             (
                                 icons::DISPLAY,
                                 "Present with Speaker View (Alt+F5)",
@@ -4144,12 +4266,8 @@ impl NoteLinerApp {
 
     // --- Dialogs -----------------------------------------------------------------
 
-    /// The Help window. It is drawn under the dialogs, and hidden while
-    /// presenting.
+    /// The Help window. It is drawn under the dialogs.
     fn help(&mut self, ctx: &egui::Context) {
-        if self.deck.presenter.is_some() {
-            return;
-        }
         if let Some(state) = &mut self.help {
             if crate::overlays::help::show(ctx, state) {
                 self.help = None;
@@ -4611,8 +4729,8 @@ impl eframe::App for NoteLinerApp {
         self.save_state(storage);
         // eframe 0.37 restores its saved window (`"window"`) even with
         // `persist_window: false`; it only stops writing it. Blank it so a
-        // copy saved by an earlier build (e.g. full screen from presenting)
-        // can't come back: an unparsable value loads as no settings.
+        // copy saved by an earlier build (e.g. full screen, from when
+        // presenting used this window) can't come back: an unparsable value loads as no settings.
         storage.set_string(EFRAME_WINDOW_KEY, String::new());
     }
 
@@ -4624,7 +4742,8 @@ impl eframe::App for NoteLinerApp {
 /// Which display a presentation starts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DisplayPick {
-    /// The one remembered in the prefs, if it is connected; else the window's.
+    /// The one remembered in the prefs, if it is connected; else one the
+    /// window is not on, if there is one.
     Remembered,
     /// This one (its place in the system's list), which is then remembered.
     Index(usize),

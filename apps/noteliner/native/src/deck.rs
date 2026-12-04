@@ -1,6 +1,7 @@
 //! The open presentation (`projectState.deck`): the parsed deck, cached per
-//! edit, and the `noteliner-slides` widgets that show it: the SLIDES pane,
-//! the deck preview and the presenter. See `crates/noteliner-slides/README.md`
+//! edit, and the `noteliner-slides` widgets that show it: the SLIDES pane
+//! and the deck preview. A running presentation ([`Presenting`]) has its own
+//! deck, since it carries on when another note is opened. See `crates/noteliner-slides/README.md`
 //! for the contract.
 
 use std::collections::HashMap;
@@ -25,7 +26,53 @@ pub struct DeckState {
     deck: Option<Deck>,
     pub pane: SlidesPane,
     pub preview: DeckPreview,
-    pub presenter: Option<Presenter>,
+}
+
+/// A running presentation. It holds one note by its id, whatever the editor
+/// shows, and its own copy of that note's deck, parsed again as the note is
+/// edited.
+pub struct Presenting {
+    /// The note presented.
+    pub id: String,
+    pub presenter: Presenter,
+    /// What the deck was parsed from: editor version, presentation JSON.
+    key: Option<(u64, String)>,
+    deck: Deck,
+}
+
+impl Presenting {
+    pub fn new(id: String, presenter: Presenter) -> Self {
+        Self {
+            id,
+            presenter,
+            key: None,
+            deck: parse_deck("", None),
+        }
+    }
+
+    /// Takes the note as an editor has it now. `false` when it is no longer
+    /// a presentation, which is when presenting stops.
+    pub fn update(&mut self, version: u64, text: &str, presentation: Option<&Value>) -> bool {
+        let Some(presentation) = presentation.filter(|p| !p.is_null()) else {
+            return false;
+        };
+        let key = (version, presentation.to_string());
+        if self.key.as_ref() != Some(&key) {
+            self.deck = parse_deck(text, Some(presentation));
+            self.key = Some(key);
+        }
+        true
+    }
+
+    /// The presenter and the deck it shows, borrowed together.
+    pub fn parts(&mut self) -> (&mut Presenter, &Deck) {
+        (&mut self.presenter, &self.deck)
+    }
+
+    #[cfg(test)]
+    pub fn deck(&self) -> &Deck {
+        &self.deck
+    }
 }
 
 impl DeckState {
@@ -41,7 +88,6 @@ impl DeckState {
         let (Some(id), Some(presentation)) = (id, presentation.filter(|p| !p.is_null())) else {
             self.key = None;
             self.deck = None;
-            self.presenter = None;
             return;
         };
         let key = (id.to_string(), version, presentation.to_string());
@@ -137,6 +183,24 @@ mod tests {
         // A new version re-parses.
         d.update(Some("a"), 2, "# Only\n", Some(&p));
         assert_eq!(d.deck().unwrap().slides.len(), 1);
+    }
+
+    #[test]
+    fn a_presentation_follows_its_note_until_it_is_no_deck() {
+        let p = json!({ "theme": "dark" });
+        let mut running = Presenting::new("a".into(), Presenter::new(1));
+        assert!(running.update(1, "# One\n\n---\n\n# Two\n", Some(&p)));
+        assert_eq!(running.deck().slides.len(), 2);
+        // The same version is not parsed again.
+        assert!(running.update(1, "# Other\n", Some(&p)));
+        assert_eq!(running.deck().slides.len(), 2);
+        assert!(running.update(2, "# Only\n", Some(&p)));
+        assert_eq!(running.deck().slides.len(), 1);
+        // New settings re-parse too.
+        assert!(running.update(2, "# Only\n", Some(&json!({ "theme": "light" }))));
+        // Convert to Note.
+        assert!(!running.update(3, "# Only\n", None));
+        assert!(!running.update(3, "# Only\n", Some(&Value::Null)));
     }
 
     #[test]
