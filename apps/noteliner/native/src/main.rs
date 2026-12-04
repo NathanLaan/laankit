@@ -77,7 +77,7 @@ fn main() -> eframe::Result {
         viewport,
         // Window bounds are saved per project in `window-state.json`, as the
         // Tauri host does. eframe's own copy would also restore transient
-        // states, e.g. reopening full screen after quitting while presenting.
+        // states.
         persist_window: false,
         persistence_path: storage_file(),
         ..Default::default()

@@ -224,3 +224,37 @@ fn shapes_from_kept_statements_are_not_editable() {
     assert_eq!(ids, ["c"]);
     assert!(d.connectors.is_empty());
 }
+
+#[test]
+fn a_selection_over_a_shape_behind_it_moves_together() {
+    let (_tmp, _paths, mut h) = harness();
+    h.run_steps(2);
+    h.state_mut().diagram_mut().shapes.push(Shape::new(
+        "back",
+        ShapeKind::Rect,
+        "",
+        Rect::new(60.0, 60.0, 560.0, 340.0),
+    ));
+    two_shapes(&mut h);
+
+    // Box-select all three, then drag by `a`, which lies on `back`.
+    drag(
+        &mut h,
+        PointerButton::Primary,
+        at(20.0, 20.0),
+        at(700.0, 500.0),
+    );
+    h.run_steps(2);
+    assert_eq!(h.state().selection(), ["back", "a", "b"]);
+    drag(
+        &mut h,
+        PointerButton::Primary,
+        at(180.0, 130.0),
+        at(220.0, 150.0),
+    );
+    h.run_steps(2);
+    assert_eq!(h.state().selection(), ["back", "a", "b"]);
+    assert_eq!(shape(&h, "back").rect, Rect::new(100.0, 80.0, 560.0, 340.0));
+    assert_eq!(shape(&h, "a").rect, Rect::new(140.0, 120.0, 160.0, 60.0));
+    assert_eq!(shape(&h, "b").rect, Rect::new(440.0, 320.0, 160.0, 60.0));
+}

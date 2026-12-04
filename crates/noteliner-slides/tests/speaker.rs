@@ -1,6 +1,6 @@
-//! The presenter's speaker view, headless: egui_kittest embeds the speaker viewport as a window
-//! in the same context, so its contents, buttons and keys can be driven without opening a real
-//! window or putting a display into full screen. Viewport commands are checked through the
+//! The presenter, headless: egui_kittest embeds viewports, so the audience and speaker views are
+//! panels in the same context, and their contents, buttons and keys can be driven without opening
+//! a real window or putting a display into full screen. Viewport commands are checked through the
 //! presenter's command log.
 
 use std::collections::HashMap;
@@ -49,7 +49,7 @@ fn harness(start: usize) -> Harness<'static, State> {
                 if s.exited {
                     return;
                 }
-                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let actions = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.exited |= actions.contains(&PresenterAction::Exit);
                 s.actions.extend(actions);
             },
@@ -122,7 +122,7 @@ fn timer_pauses_from_its_button_and_key() {
 }
 
 #[test]
-fn ending_restores_the_window_and_closes_the_speaker_view() {
+fn ending_closes_the_speaker_view_and_leaves_the_hosts_window() {
     let mut h = harness(2);
     h.run();
     h.get_by_label("End (Esc)").click();
@@ -130,17 +130,88 @@ fn ending_restores_the_window_and_closes_the_speaker_view() {
     let state = h.state();
     assert_eq!(state.actions.last(), Some(&PresenterAction::Exit));
     assert!(!state.presenter.speaker_view_open());
-    let sent = state.presenter.commands_sent();
-    assert_eq!(
-        sent.first(),
-        Some(&(ViewportId::ROOT, ViewportCommand::Fullscreen(true))),
-        "the audience window goes full screen"
+    assert!(
+        state
+            .presenter
+            .commands_sent()
+            .iter()
+            .all(|(id, _)| *id != ViewportId::ROOT),
+        "the host's window is never moved or resized"
     );
+}
+
+#[test]
+fn f11_is_the_audience_windows() {
+    let mut h = harness(1);
+    h.run();
+    assert!(h.state().presenter.fullscreen());
+    h.key_press(Key::F11);
+    h.run();
+    assert!(!h.state().presenter.fullscreen());
     assert_eq!(
-        sent.last(),
-        Some(&(ViewportId::ROOT, ViewportCommand::Fullscreen(false))),
-        "and comes back"
+        h.state().presenter.commands_sent(),
+        [(
+            Presenter::audience_viewport_id(),
+            ViewportCommand::Fullscreen(false)
+        )]
     );
+}
+
+/// Embedded, the panels have the keyboard until a click elsewhere, and get
+/// it back with a click on one or when brought to the front.
+#[test]
+fn the_keyboard_follows_the_click() {
+    let mut h = harness(1);
+    h.run();
+    assert!(h.state().presenter.has_keyboard());
+    // A click on the host's own part of the window (top left).
+    let host = egui::pos2(20.0, 20.0);
+    let click = |h: &mut Harness<'static, State>, pos| {
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+    };
+    click(&mut h, host);
+    assert!(!h.state().presenter.has_keyboard());
+    h.key_press(Key::ArrowRight);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().presenter.index(), 1, "the keys are the host's");
+    assert!(!h.state().exited);
+
+    h.state_mut().presenter.bring_to_front();
+    h.run();
+    assert!(h.state().presenter.has_keyboard());
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().presenter.index(), 2);
+}
+
+/// The deck can change under a running presentation.
+#[test]
+fn the_slide_shown_follows_the_deck() {
+    let mut h = harness(3);
+    h.run();
+    h.get_by_label("Slide 3 of 3");
+    h.state_mut().deck = parse_deck("## Only\n\nNew text.\n", None);
+    h.run();
+    assert_eq!(h.state().presenter.index(), 1);
+    h.get_by_label("Slide 1 of 1");
+    // No slides: still presenting.
+    h.state_mut().deck = parse_deck("", None);
+    h.run();
+    assert!(!h.state().exited);
+    h.state_mut().presenter.go_to(2);
+    h.state_mut().deck = parse_deck(MD, None);
+    h.run();
+    h.get_by_label("Slide 2 of 3");
 }
 
 #[test]
@@ -166,7 +237,7 @@ fn without_a_speaker_view_nothing_extra_opens() {
         .with_context_setup(laankit_egui::fonts::install)
         .build_ui_state(
             move |ui, s: &mut State| {
-                let a = s.presenter.show(ui.ctx(), &s.deck, &vars, &PassThrough);
+                let a = s.presenter.show(ui.ctx(), &s.deck, &vars, &images());
                 s.actions.extend(a);
             },
             state,
@@ -175,4 +246,8 @@ fn without_a_speaker_view_nothing_extra_opens() {
     assert!(!h.state().presenter.speaker_view_open());
     assert!(h.query_by_label("Current slide 1").is_none());
     assert!(h.state().presenter.timer().is_none());
+}
+
+fn images() -> noteliner_slides::SharedImages {
+    std::sync::Arc::new(PassThrough)
 }

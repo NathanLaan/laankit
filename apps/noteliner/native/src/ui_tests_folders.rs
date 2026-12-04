@@ -451,6 +451,74 @@ fn folders_rename_move_and_delete_with_their_notes() {
     close(h);
 }
 
+/// F2 on the selected row, then the name typed over the old one.
+fn f2_and_type(h: &mut H, name: &str) {
+    h.key_press(Key::F2);
+    h.run_steps(3);
+    h.get_by_label("Rename").focus();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.get_by_label("Rename").type_text(name);
+    h.step();
+}
+
+#[test]
+fn f2_renames_the_selected_note_or_diagram() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut h, project, _paths) = open(tmp.path(), plain_folder, 4);
+    select(&mut h, "top");
+    let top = id_of(&h, "top");
+
+    // Escape leaves the name as it was.
+    f2_and_type(&mut h, "Dropped");
+    h.key_press(Key::Escape);
+    h.run_steps(5);
+    assert!(h.query_by_label("Rename").is_none());
+    assert!(project.join("top.md").exists());
+    assert_eq!(id_of(&h, "top"), top);
+
+    // An empty name is no rename.
+    f2_and_type(&mut h, " ");
+    h.key_press(Key::Enter);
+    h.run_steps(5);
+    assert!(h.query_by_label("Rename").is_none());
+    assert!(project.join("top.md").exists());
+
+    // While the note's text has the keyboard, F2 is the editor's.
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    h.key_press(Key::F2);
+    h.run_steps(3);
+    assert!(h.query_by_label("Rename").is_none());
+
+    // Back in the tree, Enter renames: the file takes the name in lower
+    // case, and the note keeps its id and its tab.
+    select(&mut h, "top");
+    f2_and_type(&mut h, "Summary");
+    h.key_press(Key::Enter);
+    let p2 = project.clone();
+    wait_for(&mut h, "the rename", move |a| {
+        p2.join("summary.md").exists() && a.entries().iter().any(|e| e.name == "Summary")
+    });
+    assert!(!project.join("top.md").exists());
+    assert_eq!(id_of(&h, "Summary"), top);
+    assert_eq!(h.state().tab_ids(), [top]);
+
+    // A diagram keeps its extension.
+    ensure_open(&mut h, "Work");
+    h.get_by_role_and_label(Role::TreeItem, "map").click();
+    h.run_steps(5);
+    f2_and_type(&mut h, "Layout");
+    h.key_press(Key::Enter);
+    let p3 = project.clone();
+    wait_for(&mut h, "the diagram's rename", move |a| {
+        p3.join("Work/layout.mmd").exists() && a.entries().iter().any(|e| e.name == "Layout")
+    });
+    assert!(!project.join("Work/map.mmd").exists());
+    close(h);
+}
+
 #[test]
 fn a_note_opens_with_its_frontmatter() {
     let tmp = tempfile::tempdir().unwrap();
