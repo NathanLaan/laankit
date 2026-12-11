@@ -1,6 +1,6 @@
 # LaanKit: Tracking Work with Backlog.md Plan
 
-Status: for review (2026-12-07). Adopts [Backlog.md](https://github.com/MrLesk/Backlog.md) to track LaanKit's open work as Markdown task files in the repository, in place of the checklists in `docs/plans/plan-remaining-work.md` and the status lines at the top of each plan. Nothing in the apps changes.
+Status: implemented (2026-12-11), with Backlog.md 1.57.4. Adopts [Backlog.md](https://github.com/MrLesk/Backlog.md) to track LaanKit's open work as Markdown task files in the repository, in place of the checklists in `docs/plans/plan-remaining-work.md` and the status lines at the top of each plan. Nothing in the apps changes.
 
 ## Summary
 
@@ -8,20 +8,20 @@ Status: for review (2026-12-07). Adopts [Backlog.md](https://github.com/MrLesk/B
 - LaanKit's open work is spread over nine plan files, a remaining-work checklist, and things said in passing during a session. A task that is not in a plan (a bug you report, a gap noticed during other work) has no home.
 - The plan gives every piece of open work one task, labelled by app, and keeps the long plans as they are, with tasks pointing to them.
 - The tool never commits. You test and commit task files with the code, as you do today.
-- A fourth status, To Test, sits between In Progress and Done. Claude moves a task to To Test when the work is written and the tests pass. You move it to Done when you have tried it and committed it. See Q1.
-- The work is four phases: a trial in a scratch folder, setup in the repository, moving the open work across, and tidying the old files. Phases 1 and 2 take under an hour. Phase 3 is the bulk of it.
+- A fourth status, To Test, sits between In Progress and Done. Claude moves a task to To Test when the work is written and the tests pass. You move it to Done when you have tried it and committed it.
+- The work was four phases: a trial in a scratch folder, setup in the repository, moving the open work across, and tidying the old files.
 
-## Today
+## Before
 
 | Where | Holds | Problem |
 |---|---|---|
 | `docs/plans/plan-remaining-work.md` | Features not built, packaging, hand checks, and two decisions, as tables and checkboxes. | One file for all apps. Written at version 2.2.5, and some of it is out of date. |
-| `docs/plans/plan-*.md` (seven feature plans) | A design each, with a status line: three for review, one ready for phase 1, three partly implemented. | The status of a phase is a sentence at the top of a long file. You cannot list what is open across plans. |
+| `docs/plans/plan-*.md` (seven feature plans) | A design each, with a status line: four for review, one ready for phase 1, and two partly implemented. | The status of a phase is a sentence at the top of a long file. You cannot list what is open across plans. |
 | `apps/noteliner/docs/plans/plan-presentations.md` | Presentations. Phases 1 and 2 done, phase 3 partly, phases 4 and on not started. | The same. |
 | Sessions with Claude | Open bugs and known gaps, for example the multi-select move report in BlockLiner, and the untested cases of the presentation window. | Written nowhere. They are lost when the session ends. |
 | `README.md` | Says `docs/` holds the "packaging guide and open plans", and links to one plan. | |
 
-There is no `CLAUDE.md` or `AGENTS.md` in the repository, and no GitHub issues are used.
+There was no `CLAUDE.md` or `AGENTS.md` in the repository, and no GitHub issues are used.
 
 ## What Backlog.md gives you
 
@@ -51,25 +51,25 @@ There is no `CLAUDE.md` or `AGENTS.md` in the repository, and no GitHub issues a
 | The name to avoid | `npx backlog` runs an unrelated package. The package is `backlog.md` and the command is `backlog`. |
 | Version | Whatever npm gives on the day. Record it in the README's Prerequisites as an optional tool. It is not needed to build or run the apps. |
 
-The package ships a compiled binary for each platform, so the installed Node version should not matter. The project's documents do not state a minimum, and phase 1 checks it.
+The package ships a compiled binary for each platform, and it runs with Node 20.19 installed. For a trial without `sudo`, `npm install backlog.md` in any folder puts the command at `node_modules/.bin/backlog`.
 
 ### Setup
 
 Run once, at the repository root:
 
 ```sh
-backlog init "LaanKit" --backlog-dir backlog --config-location folder --task-prefix LK --agent-instructions claude
+backlog init "LaanKit" --backlog-dir backlog --config-location folder --agent-instructions claude --include-remote false --zero-padded-ids 3
 ```
 
-Then edit `backlog/config.yml`:
+This creates `backlog/` and `CLAUDE.md`, changes no other file, and commits nothing. Then check `backlog/config.yml`. The keys in the file are in snake case (`remote_operations`), and `backlog config set` takes them in camel case (`remoteOperations`). `statuses`, `labels`, and `definition_of_done` cannot be set with `backlog config set`, so edit the file for those.
 
 | Key | Value | Default | Why |
 |---|---|---|---|
-| `statuses` | `[To Do, In Progress, To Test, Done]` | `[To Do, In Progress, Done]` | Q1. |
+| `statuses` | `[To Do, In Progress, To Test, Done]` | `[To Do, In Progress, Done]` | See "How a task moves". |
 | `autoCommit` | `false` | `false` | You commit everything. Stated here so a later run of `backlog config` does not turn it on by accident. |
-| `remoteOperations` | `false` | `true` | The tool otherwise runs `git fetch` to read tasks on remote branches. All work is on `laan/dev`, so there is nothing to find. Q4. |
+| `remoteOperations` | `false` | `true` | The tool otherwise runs `git fetch` to read tasks on remote branches. All work is on `laan/dev`, so there is nothing to find. Turn it on if you start working from a second machine with tasks on unmerged branches. |
 | `checkActiveBranches` | `true` | `true` | Reads tasks on local branches used in the last 30 days. It costs little with two branches. |
-| `zeroPaddedIds` | 3 digits | off | `LK-007` sorts correctly in a file listing. The exact form of the value is checked in phase 1. |
+| `zeroPaddedIds` | `3` | off | `TASK-007` sorts correctly in a file listing. A sub-task is `TASK-002.01`. You can still type `TASK-7`, or `7`. |
 | `defaultEditor` | unset | unset | Your `EDITOR` is used. |
 | `autoOpenBrowser` | `true` | `true` | |
 | `definition_of_done` | See below | unset | Added to every new task. |
@@ -84,13 +84,15 @@ Definition of done, for every task:
 
 ### Labels
 
-A task carries one or more app labels and one kind label. Labels suit LaanKit better than the tool's `projects` setting, because a task takes one project and much of the work touches an app and a shared crate together.
+A task carries one or more app labels, and a type. Labels suit LaanKit better than the tool's `projects` setting, because a task takes one project and much of the work touches an app and a shared crate together.
 
 | Group | Labels |
 |---|---|
 | App | `noteliner`, `blockliner`, `medialiner`, `pageliner`, `printliner`, `threadliner` |
 | Shared | `shared` (the `laankit-*` crates), `packaging`, `ci`, `docs` |
-| Kind | `feature`, `bug`, `hand-check`, `chore` |
+| Other | `hand-check` |
+
+The kind of work is the task's type, which the tool has built in: `bug`, `feature`, `enhancement`, `task`, `chore`, `docs`, or `spike`. Set it with `--type`, and list by it with `backlog task list --type bug`.
 
 `hand-check` marks work that needs real hardware, a desktop, or an account, and that Claude cannot do. `backlog task list --labels hand-check` is then the list of things only you can close.
 
@@ -112,17 +114,17 @@ A task file changes in the same working tree as the code, so one commit holds th
 
 | Kind | Where it lives | Change |
 |---|---|---|
-| A feature plan | `docs/plans/plan-*.md`, as today | None. The plan stays the design. A parent task points to it with `--doc docs/plans/plan-<name>.md`, and each phase is a sub-task. See Q2. |
+| A feature plan | `docs/plans/plan-*.md`, as today | None. The plan stays the design. A parent task points to it with `--doc docs/plans/plan-<name>.md`, and each phase is a sub-task. The tool's own documents (`backlog/docs/`) are not used for plans, because it renames a document to `doc-N - Title.md` and adds front matter, which would break the README's links. |
 | The status line at the top of a plan | The tasks | The line is cut down to "for review", "accepted", or "implemented". Which phases are open is read from the board. |
-| A decision | `backlog/decisions/` | New decisions are written with `backlog decision create`. Open questions in a plan (Q1, Q2, and so on) stay in the plan until answered. |
+| A decision | `backlog/decisions/` | New decisions are written with `backlog decision create`. Open questions in a plan stay in the plan until answered. |
 | `plan-remaining-work.md` | Tasks | Every row and checkbox becomes a task, and the file is deleted in phase 4. |
 
 ### Claude
 
-`backlog init` writes a short note into `CLAUDE.md` that tells an agent to run `backlog instructions overview`. The repository has no `CLAUDE.md`, so the file is new. Below the note, add LaanKit's own rules, which the tool's instructions do not know:
+`backlog init` writes a short note into `CLAUDE.md`, between `<!-- BACKLOG.MD GUIDELINES START -->` and `<!-- BACKLOG.MD GUIDELINES END -->`. It tells an agent to run `backlog instructions overview` at the start of each conversation, to read the matching guide before creating, working on, or finishing a task, and to change task files only through the `backlog` command. The repository has no `CLAUDE.md`, so the file is new. Below the note, outside the markers, add LaanKit's own rules, which the tool's instructions do not know:
 
 - Never commit. Leave `autoCommit` off.
-- Move a finished task to To Test, never to Done.
+- Move a finished task to To Test, never to Done. The tool's own instructions tell an agent to move verified work to the last status, so this rule has to say that it overrides them.
 - Use `--plain` on every `backlog` command that reads.
 - A bug report that cannot be reproduced becomes a draft with what was tried, not a task.
 - Work that comes up during a session and is not done in it (a known gap, an untested case) becomes a task before the session ends.
@@ -131,83 +133,101 @@ The instruction-file route is chosen over the MCP server. It needs nothing confi
 
 ### CI
 
-`build.yml` runs on every push, on three platforms. A commit that changes only task files would start a full build. Add to the workflow's triggers:
+`build.yml` ran on every push, on three platforms, so a commit that changed only task files would start a full build. Its triggers now leave out `backlog/`, `docs/`, and Markdown files:
 
 ```yaml
 on:
   push:
-    paths-ignore: ["backlog/**", "docs/**", "**/*.md"]
-  pull_request:
-    paths-ignore: ["backlog/**", "docs/**", "**/*.md"]
+    paths:
+      - '**'
+      - '!backlog/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'crates/**/tests/**'
+      - 'crates/**/examples/**'
 ```
 
-This also skips the build for a change to documents alone, which is new. See Q5.
+`pull_request` has the same list. The last two lines put back the Markdown files that tests read (`crates/noteliner-export/tests/fixtures/Rich Note.md` and `crates/noteliner-slides/examples/sample-deck.md`), because a later pattern overrides an earlier one. A push that changes code and documents together still builds.
 
 ## Phases
 
 ### Phase 1: a trial in a scratch folder
 
-The project's documents leave some things unstated. Find them out before the tool touches the repository.
+Done. The tool was installed in a scratch folder, and run in an empty git repository with the config in this plan. Tasks, a sub-task, a draft, a decision, and a milestone were created, and a task was moved through each status. Nothing was installed on the machine, and the LaanKit repository was not touched.
 
-1. Install the tool, and note the version.
-2. In an empty folder with `git init`, run the `backlog init` command above.
-3. Record the answers to the questions in the table below.
-4. Create two tasks, a sub-task, a draft, and a decision. Move a task through each status. Open `backlog board` and `backlog browser`.
-
-| Question | Why it matters |
+| Question | Answer |
 |---|---|
-| Does the binary run with Node 20.19 installed? | Otherwise install Bun, or a newer Node. |
-| Which files does `init` create or change, including `.gitignore` and `CLAUDE.md`? | Nothing should appear that you did not expect to commit. |
-| What text goes into `CLAUDE.md`, and is it kept inside markers so that `backlog agents --update-instructions` leaves the rest of the file alone? | LaanKit's own rules go in the same file. |
-| What is a task file's name, and where do drafts and milestones go? | The `.editorconfig` and README entries. |
-| What value does `zeroPaddedIds` take? | The config. |
-| Is the `type` field of use, and what are its values? | It may replace the kind labels. |
-| Does any command run `git fetch`, `git add`, or `git commit` with `autoCommit` and `remoteOperations` off? | The tool must leave git alone. Check with `GIT_TRACE=1`. |
-| Does a task file's front matter survive an edit by hand? | You will edit some files in an editor. |
+| Does the binary run with Node 20.19 installed? | Yes. |
+| Which files does `init` create or change? | `backlog/config.yml`, empty folders under `backlog/` (`tasks`, `drafts`, `docs`, `decisions`, `milestones`, and `archive`), and `CLAUDE.md`. It does not change `.gitignore`, and it does not commit. Git does not track empty folders, so each appears when its first file does. |
+| What text goes into `CLAUDE.md`, and is it inside markers? | About 20 lines, inside markers. See "Claude" above. |
+| Does `backlog agents --update-instructions` leave the rest of the file alone? | Not checked. The command asks its questions in a terminal, and could not be run here. The markers suggest it does. Try it once in phase 2, and read the diff. |
+| What is a task file's name? | `backlog/tasks/task-001 - Stop-Presenting-has-no-key.md`. The name has spaces in it, so quote it in a shell. Changing a task's title renames its file. |
+| Where do drafts, decisions, and milestones go? | `backlog/drafts/draft-001 - Title.md`, `backlog/decisions/decision-001 - Title.md`, and `backlog/milestones/m-0 - title.md`. A promoted draft moves to `backlog/tasks/` and takes the next task ID. |
+| What value does `zeroPaddedIds` take? | The number of digits: `3`. |
+| Is the `type` field of use? | Yes. It replaces the kind labels. See "Labels". |
+| Does any command change git, or fetch? | No. With `autoCommit` and `remoteOperations` off, and a remote configured, the tool ran only commands that read: `git rev-parse`, `for-each-ref`, `branch`, `worktree`, `ls-tree`, `log`, and `status`. |
+| Does a task file survive an edit by hand? | Yes. A description and a priority changed in an editor were kept by the next `backlog task edit`. |
+| Does the To Test status work? | Yes. It is a column on the board, in the lists, and in the exported board. |
+| Does the web board listen on your machine only? | Yes, on `127.0.0.1`. |
 
-The phase ends with a short list of changes to this plan, if any.
+Other things the trial showed:
+
+- Nothing stops a task from moving to Done with acceptance criteria unchecked. The list shows the count, as `(ac: 0/1)`.
+- A dependency on a task that is Done counts as met, so `backlog task list --ready` shows the task that was waiting.
+- The definition of done in the config is copied into each new task as a checklist. A change to the config does not reach tasks that exist.
+- `backlog doctor` reported no problems.
 
 ### Phase 2: setup in the repository
 
-1. Run `backlog init` at the root, and set the config keys in the table above.
-2. Add the labels and the definition of done.
-3. Write `CLAUDE.md`: the tool's note, then LaanKit's rules.
-4. Add `backlog/` to the table of folders in `README.md`, and Backlog.md to Prerequisites as optional.
-5. Change the CI triggers, if Q5 is yes.
-6. Create one real task, move it to To Test, and check `git status` shows only the files you expect.
+Done.
+
+1. The tool is installed at `/usr/local/bin/backlog`.
+2. `backlog init` was run at the root. The statuses, the labels, and the definition of done are in `backlog/config.yml`.
+3. LaanKit's rules are in `CLAUDE.md`, below the tool's note.
+4. `backlog agents --update-instructions` was run in a terminal, and the rules were still there afterwards (TASK-033).
+5. `README.md` lists `backlog/` in its table of folders, and Backlog.md under Prerequisites as optional.
+6. The CI triggers are changed. See "CI".
+7. `TASK-001` is the first task. It was moved to To Test and back, and `git status` showed only `backlog/`, `CLAUDE.md`, and the files changed by hand.
 
 ### Phase 3: move the open work across
 
-Each source is read again at the time, because some of it has been done since it was written.
+Done. The backlog holds 48 tasks and 5 drafts. Each source was read again and checked against the code first, because some of it had been done since it was written.
 
-| Source | Becomes | About |
-|---|---|---|
-| `plan-remaining-work.md` section 2, features not built | A task for each row that is still open, with the row's priority. | 10 |
-| Section 3, packaging | A task each for code signing, Flatpak, and older distros, labelled `packaging`. | 3 |
-| Section 4, hand checks | A task for each top-level check, labelled `hand-check`, with the nested items as acceptance criteria. | 8 |
-| Section 5, decisions | A decision with status proposed for deleting the old builds. The tidy-up of your machine is a `chore` task. | 2 |
-| `plan-apt-repository.md` | A parent task, and a sub-task for each phase, with dependencies in order. | 1 parent |
-| `plan-printliner.md` | A parent task, with sub-tasks for P0 and for parts 2 and 3. | 1 parent |
-| `plan-presentations.md` | A parent task, with sub-tasks for the rest of phase 3 and the later phases. | 1 parent |
-| `plan-noteliner-present-display.md` | A `hand-check` task for the trial on two displays, and a task for the speaker window's placement. | 2 |
-| The four plans for review | A draft each, pointing to the plan. Promoted to a task when you accept the plan. | 4 |
-| The presentation window | Tasks for the known gaps: no test for an edit in a background tab, for deleting the presented note, or for closing the project. A replaced picture with the same file name stays cached. Stop Presenting has no key. | 5 |
-| The BlockLiner multi-select move report | A draft, with what was tried and the details still needed to reproduce it. | 1 |
+| Source | Became |
+|---|---|
+| `plan-remaining-work.md` section 1, commit and release | Nothing. It was done. |
+| Section 2, features not built | TASK-011 to TASK-020. All ten rows were still open. |
+| Section 3, packaging | TASK-021 (code signing), TASK-022 (Flatpak), and TASK-023 (older distributions). |
+| Section 4, hand checks | TASK-002 to TASK-009, each with acceptance criteria for BlockLiner, PrintLiner, and MediaLiner where the check applies to them. |
+| Section 5, decisions | TASK-024 for the one leftover folder on your machine. The old builds are already deleted, so that decision needed no record. |
+| `plan-apt-repository.md` | TASK-025, with a sub-task for each of the six phases, each depending on the one before. |
+| `plan-printliner.md` | TASK-026, with sub-tasks for P0 and P5 to P9. |
+| `plan-presentations.md` | TASK-027, with three sub-tasks: the remaining exports of phase 3, the remaining exports of phase 4, and phase 5. |
+| `plan-noteliner-present-display.md` | TASK-010 (the trial on two displays) and TASK-028 (the speaker window's placement, which depends on it). |
+| The four plans for review | DRAFT-001 to DRAFT-004, each pointing to its plan. |
+| The presentation window | TASK-001 (Stop Presenting has no key), TASK-029 (three missing tests), TASK-030 (a replaced picture stays cached), and TASK-031 (whether the focus hand-over is needed). |
+| The attachment drag | TASK-032: nothing shows where a dragged note or attachment will land. |
+| The BlockLiner multi-select move report | DRAFT-005, with what was tried and what is needed to reproduce it. |
+| This plan | TASK-033: the check of `backlog agents --update-instructions`, now Done. |
 
-Milestones are left out at the start. The apps have their own version numbers and ship on their own, so a milestone for each version would be more upkeep than use. One milestone, the first public release, can be added once code signing and Flatpak are tasks. See Q3.
+16 tasks carry the `hand-check` label. A task that only you can do has no definition of done copied into it, because the cargo checks do not apply.
+
+There are no milestones. The apps have their own version numbers and ship on their own, so a milestone for each version would be more upkeep than use. One milestone, the first public release, can be added later, with code signing (TASK-021) and Flatpak (TASK-022) in it.
 
 ### Phase 4: tidy the old files
 
-1. Delete `docs/plans/plan-remaining-work.md`.
-2. Shorten the status line of each plan, as in the table under "Plans, documents, and decisions".
-3. Change the README's description of `docs/` to "Packaging guide and plans", and describe `backlog/` as the open work.
-4. Add a line to the doc-writing notes Claude keeps: a new plan gets a parent task or a draft when it is written.
+Done.
+
+1. `docs/plans/plan-remaining-work.md` is deleted.
+2. The status line of each plan with open work is cut down to its state and the task that holds the rest: the APT repository, the display to present on, PrintLiner, and presentations. The plans for review were already one phrase.
+3. The README describes `docs/` as "Packaging guide and plans", and `backlog/` as the open work.
+4. The rule that a new plan gets a parent task or a draft is in `CLAUDE.md`, with the other rules.
 
 ## Risks
 
 | Risk | Answer |
 |---|---|
-| The tool commits or fetches on its own. | `autoCommit` and `remoteOperations` are off, and phase 1 checks it with `GIT_TRACE`. |
+| The tool commits or fetches on its own. | `autoCommit` and `remoteOperations` are off. The trial ran with `GIT_TRACE` on, and the tool only read. |
 | A new version of the tool changes the file format. | The files are plain Markdown, and the tool is installed by hand, so it changes only when you update it. Update between tasks, and read the diff of `backlog/` afterwards. |
 | The same ID is created on two branches. | Work is on one branch. `backlog doctor` reports duplicates if it happens. |
 | The backlog goes stale, as the remaining-work file did. | The rules in `CLAUDE.md` make Claude update the task as part of the work, and the To Test column shows what is waiting for you. |
@@ -215,14 +235,14 @@ Milestones are left out at the start. The apps have their own version numbers an
 | The web board exposes the backlog. | It listens on `127.0.0.1` only. `backlog browser export` writes a public copy, and the plan does not use it. |
 | Removing the tool later. | Delete the binary. The tasks stay readable as Markdown files. |
 
-## Questions
+## Decisions
 
-| # | Question | Recommendation |
-|---|---|---|
-| Q1 | Add the To Test status, moved to Done only by you? | Yes. It matches how you work, and without it Done would mean "Claude thinks so". |
-| Q2 | Keep the plans in `docs/plans/`, or move them into `backlog/docs/` as the tool's own documents? | Keep them. The tool renames a document to `doc-N - Title.md` and adds front matter, which breaks the README's links for little gain. A task can point to any file. |
-| Q3 | Milestones now, or later? | Later, and only the first public release. |
-| Q4 | Turn `remoteOperations` off? | Yes. Turn it on if you start working from a second machine with tasks on unmerged branches. |
-| Q5 | Skip CI for changes to `backlog/`, `docs/`, and Markdown files alone? | Yes for `backlog/`. The other two are a convenience, and you may prefer every push to build. |
-| Q6 | The task prefix: `LK`, or the default `TASK`? | `LK`. It is short, and it reads as LaanKit in a commit message. It cannot be changed easily after the first task. |
-| Q7 | Should the hand checks from `plan-remaining-work.md` that predate BlockLiner, PrintLiner, and MediaLiner be widened to those apps when they are moved? | Yes, as acceptance criteria on the same tasks. |
+| Decision | Choice |
+|---|---|
+| A To Test status, which only you move to Done | Yes. |
+| Where the plans live | `docs/plans/`, as today. Tasks point to them. |
+| Milestones | Later. |
+| `remoteOperations` | Off. |
+| CI for a change to `backlog/`, `docs/`, or Markdown files alone | Skipped. |
+| The task prefix | The default, `TASK`. |
+| Hand checks written before BlockLiner, PrintLiner, and MediaLiner | Widened to those apps when they are moved, as acceptance criteria on the same tasks. |

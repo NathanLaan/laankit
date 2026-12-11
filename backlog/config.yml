@@ -1,0 +1,23 @@
+project_name: "LaanKit"
+default_status: "To Do"
+statuses: ["To Do", "In Progress", "To Test", "Done"]
+labels: ["noteliner", "blockliner", "medialiner", "pageliner", "printliner", "threadliner", "shared", "packaging", "ci", "docs", "hand-check"]
+date_format: "yyyy-mm-dd"
+max_column_width: 20
+auto_open_browser: true
+default_port: 6420
+browser_hostname: "127.0.0.1"
+remote_operations: false
+auto_commit: false
+filesystem_only: false
+zero_padded_ids: 3
+bypass_git_hooks: false
+check_active_branches: true
+active_branch_days: 30
+task_prefix: "task"
+definition_of_done:
+  - "cargo fmt --all leaves no changes"
+  - "cargo clippy on the crates touched, with --all-targets, prints no warnings"
+  - "cargo test on the crates touched passes"
+  - "Help pages and READMEs describe the change"
+  - "The version bump has been asked about"
