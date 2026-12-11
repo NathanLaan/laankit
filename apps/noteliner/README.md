@@ -22,7 +22,7 @@ It is a pure-Rust desktop app built on [egui](https://github.com/emilk/egui) ove
 - Diagram font: Settings, Diagrams has a font for the labels in every diagram you view, Inter or Source Serif 4. PNG and SVG exports use it too. It is a setting and is not saved in a diagram's file
 - Live Markdown preview with math (`$…$`, `$$…$$`) typeset by Typst
 - Tags, backlinks, and full-text search panes
-- File attachments (paste, drag-and-drop, or file picker) with image thumbnails
+- File attachments (paste, drag-and-drop, or file picker) with image thumbnails. Drag one from the Attachments panel onto the text to insert its link.
 - Reusable note templates with `{{title}}`/`{{date}}` placeholder substitution
 - Presentations: author slides inside a note and present in a full-screen window of its own, with a speaker view. NoteLiner stays open beside it, and what you type shows on the slide at once. A presentation has a slide theme for each NoteLiner theme, in the same colours. Help (F1, or the Help button on the left toolbar) is a window you can keep open beside your work, and its Presentation Formatting page lists what you can write on a slide
 - PDF and HTML export (PDF rendered in-process with Typst)

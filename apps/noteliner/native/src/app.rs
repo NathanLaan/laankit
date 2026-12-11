@@ -4132,6 +4132,14 @@ impl NoteLinerApp {
                     self.toasts.info("Copied the Markdown reference");
                 }
             }
+            // Let go over the note's text: the reference goes where it was
+            // dropped. Anywhere else, nothing happens.
+            AttachmentAction::Drop(markdown) => {
+                let (pointer, now) = ctx.input(|i| (i.pointer.interact_pos(), i.time));
+                if let Some(at) = self.editor.drop_target(pointer) {
+                    self.editor.insert_at(at, &markdown, now);
+                }
+            }
         }
     }
 

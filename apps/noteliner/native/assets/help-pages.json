@@ -75,7 +75,7 @@
     "id": "toolbar-attachments",
     "title": "Attachments Panel",
     "section": "Toolbar",
-    "body": "# Attachments Panel\n\n**Shortcut:** `Ctrl+Shift+A`\n\nToggles the **Attachments** side panel (right side). It shows the\nattachments of the selected note: images, PDFs, and other files pulled in\nby imports, pasted, or dropped on the editor. A note's attachments are kept\nin `_attachments/` inside the note's own folder, and they move with the\nnote.\n\nFrom here you can preview attachments, copy their paths, or insert a\nmarkdown reference into the active note.\n"
+    "body": "# Attachments Panel\n\n**Shortcut:** `Ctrl+Shift+A`\n\nToggles the **Attachments** side panel (right side). It shows the\nattachments of the selected note: images, PDFs, and other files pulled in\nby imports, pasted, or dropped on the editor. A note's attachments are kept\nin `_attachments/` inside the note's own folder, and they move with the\nnote.\n\n## Putting an attachment in a note\n\nDrag an attachment from the panel onto the note's text. A Markdown\nreference is inserted where you drop it: `![image.png](./_attachments/att-1234.png)`\nfor an image, and `[report.pdf](./_attachments/att-1234.pdf)` for any other\nfile. An image then shows in the preview, and any other file is a link that\nopens it.\n\nYou can also right-click an attachment:\n\n| Item | Does |\n|---|---|\n| Insert into Note | Inserts the reference at the caret. |\n| Copy Markdown | Copies the reference. |\n| Open | Opens the file in its own app, as a double-click does. |\n\nA diagram has no text, so an attachment cannot be dragged into one.\n"
   },
   {
     "id": "toolbar-search",
