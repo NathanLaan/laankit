@@ -1,6 +1,6 @@
 # NoteLiner: Choosing the Display to Present On Plan
 
-Status: implemented (2026-11-15). The open work is TASK-010 and TASK-028 in `backlog/`. See "Changes during implementation". Evaluates whether NoteLiner can let you pick which screen a presentation goes full screen on when the computer has more than one. The answer is yes: the libraries NoteLiner is built on can list the screens and can put a window full screen on a chosen one, on Linux (X11 and Wayland), Windows, and macOS. None of it has been run on two screens yet, so the plan starts with a short trial on a real two-screen setup before anything is built into the app.
+Status: implemented (2026-11-15) except the trial runs and the speaker window's placement, and not yet checked on two displays. See "Changes during implementation". Evaluates whether NoteLiner can let you pick which screen a presentation goes full screen on when the computer has more than one. The answer is yes: the libraries NoteLiner is built on can list the screens and can put a window full screen on a chosen one, on Linux (X11 and Wayland), Windows, and macOS. None of it has been run on two screens yet, so the plan starts with a short trial on a real two-screen setup before anything is built into the app.
 
 ## Summary
 

@@ -1,6 +1,6 @@
 # Presentations in NoteLiner
 
-Status: partly implemented (2026-10-31). Presenting and the speaker view are built natively (`crates/noteliner-slides`). The open work is TASK-027 in `backlog/`.
+Status: **Phases 1–2 complete, Phase 3 partly done (2026-10-31).** Presenting and the speaker view are built natively (`crates/noteliner-slides`). Still to do: the rest of Phase 3 (slide PDF, handout PDF and notes-stripped Markdown export), and Phases 4 and 5.
 
 ## Decision
 
