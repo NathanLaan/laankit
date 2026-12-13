@@ -1,9 +1,10 @@
 //! The Attachments panel (`AttachmentPanel.svelte`): the selected note's
 //! attachments, images as thumbnails and other files as a type icon.
 //! Double-click opens one in the system app, `×` removes it (after a
-//! confirmation), `+` adds files (30 MB limit), and a right-click inserts
-//! a Markdown reference at the caret (what the Svelte editor does for a
-//! pasted or dropped file).
+//! confirmation), `+` adds files (30 MB limit), a right-click inserts a
+//! Markdown reference at the caret (what the Svelte editor does for a
+//! pasted or dropped file), and a drag onto the note's text inserts it
+//! where it is dropped.
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,9 @@ pub enum AttachmentAction {
     Remove(Attachment),
     /// Put this Markdown at the editor's caret.
     Insert(String),
+    /// An attachment was dragged out of the panel and let go: put this
+    /// Markdown where the pointer is, if that is over the note's text.
+    Drop(String),
 }
 
 /// The attachments of the note in `index` with this id.
@@ -156,13 +160,31 @@ fn item(
     insertable: bool,
     out: &mut Vec<AttachmentAction>,
 ) {
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ITEM_HEIGHT), Sense::click());
+    // Only a note takes a dragged attachment (a diagram has no text).
+    let sense = if insertable {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ITEM_HEIGHT), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, &a.original_name));
-    let resp = resp.on_hover_text(format!(
-        "{}\nDouble-click to open; right-click to insert into the note",
-        a.original_name
-    ));
+    if resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(pos) = ui.ctx().pointer_latest_pos() {
+            drag_label(ui, p, &a.original_name, pos);
+        }
+    }
+    if resp.drag_stopped() {
+        out.push(AttachmentAction::Drop(a.markdown()));
+    }
+    let resp = if resp.dragged() {
+        resp
+    } else {
+        resp.on_hover_text(format!(
+            "{}\nDouble-click to open; drag onto the note or right-click to insert it",
+            a.original_name
+        ))
+    };
     ui.painter().rect(
         rect,
         laankit_egui::theme::shape(ui.ctx()).control(),
@@ -265,6 +287,25 @@ fn item(
             ui.close();
         }
     });
+}
+
+/// The attachment's name beside the pointer while it is dragged.
+fn drag_label(ui: &Ui, p: &Palette, name: &str, pos: egui::Pos2) {
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("noteliner-attachment-drag"),
+    ));
+    let galley =
+        painter.layout_no_wrap(name.to_string(), FontId::proportional(12.0), p.text_primary);
+    let rect = Rect::from_min_size(pos + vec2(14.0, 10.0), galley.size() + vec2(12.0, 6.0));
+    painter.rect(
+        rect,
+        laankit_egui::theme::shape(ui.ctx()).control(),
+        p.bg_surface,
+        egui::Stroke::new(1.0, p.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + vec2(6.0, 3.0), galley, p.text_primary);
 }
 
 fn extension(name: &str) -> String {

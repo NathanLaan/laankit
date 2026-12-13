@@ -1,5 +1,24 @@
 name: build
-on: [push, pull_request]
+# A change to the backlog, the docs, or Markdown files alone does not build.
+# Markdown that the tests read (fixtures and examples) still does: a later
+# pattern overrides an earlier one.
+on:
+  push:
+    paths:
+      - '**'
+      - '!backlog/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'crates/**/tests/**'
+      - 'crates/**/examples/**'
+  pull_request:
+    paths:
+      - '**'
+      - '!backlog/**'
+      - '!docs/**'
+      - '!**/*.md'
+      - 'crates/**/tests/**'
+      - 'crates/**/examples/**'
 jobs:
   # Pure Rust (egui): the shared native crates and the native apps, on every
   # target platform.

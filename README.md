@@ -34,7 +34,8 @@ Each lives in `apps/<app>/native/` and is a Cargo package named `<app>-native`. 
 | `crates/medialiner-core/`    | The folder list, scanning, thumbnails, EXIF details, merging folders, and importing from devices. |
 | `packaging/`                 | Linux desktop/metainfo files and Flatpak manifests. |
 | `scripts/`, `xtask/`         | Packaging helpers and the icon pipeline. |
-| `docs/`                      | Packaging guide and open plans. |
+| `docs/`                      | Packaging guide and plans. |
+| `backlog/`                   | The open work, as [Backlog.md](https://github.com/MrLesk/Backlog.md) task files. `CLAUDE.md` has the rules for changing them. |
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for how these fit together, and [`SECURITY.md`](SECURITY.md) for the security model and how to report a vulnerability.
 
@@ -51,6 +52,8 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for how these fit together, and [`SECUR
   ```
 
   macOS and Windows need only the Rust toolchain. The runtime libraries the Linux packages depend on are listed in [`docs/packaging.md`](docs/packaging.md).
+
+- Optional: [Backlog.md](https://github.com/MrLesk/Backlog.md) 1.57 or newer (`npm i -g backlog.md`), to list and change the tasks in `backlog/`. The apps build and run without it. `backlog board` shows the tasks in a terminal, and `backlog browser` in a web page on your machine.
 
 ## Development
 

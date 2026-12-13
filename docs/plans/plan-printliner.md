@@ -1,6 +1,6 @@
 # PrintLiner: Implementation Plan
 
-Status: Part 1 (the dashboard) implemented (2026-11-07), PrintLiner 0.1.0, except P0, which needs a real Bambu account and printers. Parts 2 and 3 not started. A new LaanKit app, PrintLiner, that shows a live dashboard of your Bambu Lab 3D printers and runs as a basic touch kiosk next to them, where anyone can see what each printer is doing and send one of a curated set of prints. It talks to the printers through the Bambu Lab cloud (your Bambu account), not over the local network.
+Status: part 1 (the dashboard) implemented (2026-11-07), PrintLiner 0.1.0. The open work is TASK-026 in `backlog/`. A new LaanKit app, PrintLiner, that shows a live dashboard of your Bambu Lab 3D printers and runs as a basic touch kiosk next to them, where anyone can see what each printer is doing and send one of a curated set of prints. It talks to the printers through the Bambu Lab cloud (your Bambu account), not over the local network.
 
 ## Summary
 

@@ -200,6 +200,55 @@ fn tags_pane_filter_and_editor() {
     close(h);
 }
 
+/// An attachment dragged onto the note's text leaves its reference where
+/// it was dropped; dropped anywhere else, it leaves nothing.
+#[test]
+fn an_attachment_dragged_onto_the_text_is_inserted_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut h, project) = open_project(tmp.path());
+    h.state_mut().layout_mut().unwrap().show_attachments = true;
+    select(&mut h, "Alpha");
+    h.run_steps(2);
+    let drag = |h: &mut Harness<'static, NoteLinerApp>, to: egui::Pos2| {
+        let from = h
+            .get_by_role_and_label(Role::ListItem, "notes.txt")
+            .rect()
+            .center();
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        for i in 1..=10 {
+            h.hover_at(from + (to - from) * (i as f32 / 10.0));
+            h.step();
+        }
+        h.drop_at(to);
+        h.run_steps(2);
+    };
+    let text = h.get_by_label("Note text").rect();
+
+    // Let go on the header of the pane: not the text.
+    let header = h.get_by_label("Add attachment").rect().center();
+    drag(&mut h, header);
+    assert!(!h.state().editor_text().contains("_attachments"));
+
+    // Let go below the last line: the end of the text, which is not where
+    // the caret is (a note opens with it at the top).
+    drag(&mut h, egui::pos2(text.left() + 80.0, text.bottom() - 20.0));
+    let after = h.state().editor_text();
+    assert_eq!(after.matches("[notes.txt](./_attachments/att-").count(), 1);
+    assert!(
+        after.starts_with("line one\nfind the needle here\nline three\n[notes.txt]("),
+        "at the drop point: {after:?}"
+    );
+    let p2 = project.clone();
+    wait_for(&mut h, "the reference on disk", move |_| {
+        std::fs::read_to_string(p2.join("alpha.md"))
+            .is_ok_and(|s| s.contains("[notes.txt](./_attachments/att-"))
+    });
+    close(h);
+}
+
 #[test]
 fn attachments_insert_and_remove() {
     let tmp = tempfile::tempdir().unwrap();
