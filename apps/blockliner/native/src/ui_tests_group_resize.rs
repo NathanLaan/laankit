@@ -1,7 +1,8 @@
 //! Resizing several selected shapes at once, headlessly: which handles a
-//! selection has, a drag of the box around two shapes, its one undo step,
-//! Esc during the drag, the smallest size, lines (glued, and selected with a
-//! free end), a shape from a kept Mermaid statement, and what the file says.
+//! selection has, a drag of the box around two shapes (each changes size by
+//! the same amount and none moves), its one undo step, Esc during the drag,
+//! the smallest size, lines (glued, and selected with a free end), a shape
+//! from a kept Mermaid statement, and what the file says.
 //!
 //! `two_shapes` puts `a` at (100, 100) and `b` at (400, 300), 160 × 60: the
 //! box around both is (100, 100) to (560, 360). Its handles sit `GROUP_PAD`
@@ -103,21 +104,21 @@ fn a_handle_of_the_box_resizes_every_shape_in_one_undo_step() {
     two_shapes(&mut h);
     select_all(&mut h);
 
-    // The bottom-right handle, out by the box's own size: everything
-    // doubles from the top left corner, gaps included.
+    // The bottom-right handle: each shape's right and bottom edges go out
+    // by the drag, and its top left corner stays.
     pull(&mut h, Handle::SE, 460.0, 260.0);
-    assert_eq!(rect(&h, "a"), Rect::new(100.0, 100.0, 320.0, 120.0));
-    assert_eq!(rect(&h, "b"), Rect::new(700.0, 500.0, 320.0, 120.0));
+    assert_eq!(rect(&h, "a"), Rect::new(100.0, 100.0, 620.0, 320.0));
+    assert_eq!(rect(&h, "b"), Rect::new(400.0, 300.0, 620.0, 320.0));
     assert_eq!(h.state().selection(), ["a", "b"]);
 
     // What the file says, and that it reads back.
     let text = write(h.state().diagram());
     assert!(
-        text.contains("%% @shape a x=100 y=100 w=320 h=120"),
+        text.contains("%% @shape a x=100 y=100 w=620 h=320"),
         "{text}"
     );
     assert!(
-        text.contains("%% @shape b x=700 y=500 w=320 h=120"),
+        text.contains("%% @shape b x=400 y=300 w=620 h=320"),
         "{text}"
     );
     let back = read(&text).expect("a flowchart");
@@ -129,17 +130,21 @@ fn a_handle_of_the_box_resizes_every_shape_in_one_undo_step() {
     assert_eq!(rect(&h, "b"), Rect::new(400.0, 300.0, 160.0, 60.0));
     h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
     h.run_steps(2);
-    assert_eq!(rect(&h, "b"), Rect::new(700.0, 500.0, 320.0, 120.0));
+    assert_eq!(rect(&h, "b"), Rect::new(400.0, 300.0, 620.0, 320.0));
     undo(&mut h);
 
-    // A side handle changes one direction, and the dragged edge snaps: the
-    // left edge goes from 100 to (100 − 217 → −120), so 460 wide becomes 680.
+    // A side handle changes one direction, and the amount snaps (−217 is
+    // −220): each left edge goes out by it, and each right edge stays.
     pull(&mut h, Handle::W, -217.0, 50.0);
-    let (a, b) = (rect(&h, "a"), rect(&h, "b"));
-    assert_eq!((a.x, a.y, a.h), (-120.0, 100.0, 60.0));
-    assert_eq!((b.right(), b.y, b.h), (560.0, 300.0, 60.0));
-    assert!((a.w - 160.0 * 680.0 / 460.0).abs() < 0.01, "{a:?}");
-    assert!((b.w - a.w).abs() < 0.01);
+    assert_eq!(rect(&h, "a"), Rect::new(-120.0, 100.0, 380.0, 60.0));
+    assert_eq!(rect(&h, "b"), Rect::new(180.0, 300.0, 380.0, 60.0));
+    undo(&mut h);
+
+    // The top-right handle inwards: narrower from the right, shorter from
+    // the top.
+    pull(&mut h, Handle::NE, -60.0, 20.0);
+    assert_eq!(rect(&h, "a"), Rect::new(100.0, 120.0, 100.0, 40.0));
+    assert_eq!(rect(&h, "b"), Rect::new(400.0, 320.0, 100.0, 40.0));
 }
 
 #[test]
@@ -185,26 +190,15 @@ fn no_shape_goes_under_a_cell_or_flips() {
     h.run_steps(2);
     two_shapes(&mut h);
     select_all(&mut h);
-    // Far past the opposite corner. The shapes are 160 × 60 on a 20 px
-    // grid, so the box stops at an eighth of its width and a third of its
-    // height.
+    // Far past the opposite corner: each shape stops at one 20 px cell,
+    // where it was.
     pull(&mut h, Handle::SE, -900.0, -700.0);
-    let (a, b) = (rect(&h, "a"), rect(&h, "b"));
-    for r in [a, b] {
-        assert!(
-            (r.w - 20.0).abs() < 0.01 && (r.h - 20.0).abs() < 0.01,
-            "{r:?}"
-        );
-    }
-    assert_eq!((a.x, a.y), (100.0, 100.0));
-    assert!(
-        b.x > a.right() && b.y > a.bottom(),
-        "b is still right of and below a"
-    );
+    assert_eq!(rect(&h, "a"), Rect::new(100.0, 100.0, 20.0, 20.0));
+    assert_eq!(rect(&h, "b"), Rect::new(400.0, 300.0, 20.0, 20.0));
 }
 
 #[test]
-fn lines_follow_and_free_ends_keep_their_place() {
+fn lines_follow_and_free_ends_stay() {
     let (_tmp, _paths, mut h) = harness();
     h.run_steps(2);
     two_shapes(&mut h);
@@ -226,7 +220,7 @@ fn lines_follow_and_free_ends_keep_their_place() {
 
     // Selected lines don't stop the shapes from resizing.
     pull(&mut h, Handle::SE, 460.0, 260.0);
-    assert_eq!(rect(&h, "b"), Rect::new(700.0, 500.0, 320.0, 120.0));
+    assert_eq!(rect(&h, "b"), Rect::new(400.0, 300.0, 620.0, 320.0));
     let d = h.state().diagram();
     assert_eq!(d.connectors[0].from, End::glued("a", None));
     assert_eq!(d.connectors[0].to, End::glued("b", None));
@@ -240,12 +234,8 @@ fn lines_follow_and_free_ends_keep_their_place() {
     };
     assert!(on_side(a, path[0]), "{path:?}");
     assert!(on_side(b, path[path.len() - 1]), "{path:?}");
-    assert_eq!(d.connectors[1].from, End::Free(Point::new(100.0, 620.0)));
-    assert_eq!(d.connectors[1].to, End::Free(Point::new(560.0, 360.0)));
-
-    // And one undo puts the free ends back too.
-    undo(&mut h);
-    let d = h.state().diagram();
+    // Nothing moves, so a free end stays where it is.
+    assert_eq!(d.connectors[1].from, End::Free(Point::new(100.0, 360.0)));
     assert_eq!(d.connectors[1].to, End::Free(Point::new(330.0, 230.0)));
 }
 
@@ -264,14 +254,16 @@ fn a_shape_from_a_kept_statement_resizes_with_the_rest() {
         .canvas()
         .group_frame(h.state().diagram())
         .expect("three shapes");
-    // Alt: no snapping, so the box is exactly twice as wide and as high.
+    // Alt: no snapping, so each grows by exactly the drag.
     h.event(Event::ModifiersChanged(Modifiers::ALT));
-    pull(&mut h, Handle::SE, frame.w, frame.h);
+    pull(&mut h, Handle::SE, 33.0, 17.0);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(2);
+    assert!(frame.w > 0.0);
     for (id, was) in ["a", "b", "c"].iter().zip(before) {
         let r = rect(&h, id);
-        assert!((r.w - 2.0 * was.w).abs() < 0.01, "{id}: {r:?}");
-        assert!((r.h - 2.0 * was.h).abs() < 0.01, "{id}: {r:?}");
+        assert_eq!((r.x, r.y), (was.x, was.y), "{id} stays");
+        assert!((r.w - was.w - 33.0).abs() < 0.01, "{id}: {r:?}");
+        assert!((r.h - was.h - 17.0).abs() < 0.01, "{id}: {r:?}");
     }
 }

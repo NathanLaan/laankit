@@ -420,20 +420,20 @@ fn several_selected_shapes_resize_together_and_save() {
     let around = frame(&h).expect("a box around both");
     assert_eq!(around, Rect::new(40.0, 40.0, 420.0, 240.0));
 
-    // The bottom-right handle, out by the box's own size: everything
-    // doubles, measured from the top left corner.
+    // The bottom-right handle: each shape's right and bottom edges go out
+    // by the drag, and neither shape moves.
     let grab = Handle::SE.position(&around);
     let grab = at(&h, grab.x + GROUP_PAD, grab.y + GROUP_PAD);
     drag(&mut h, grab, grab + egui::vec2(420.0, 240.0));
-    assert_eq!(rect(&h, 0), Rect::new(40.0, 40.0, 320.0, 160.0));
-    assert_eq!(rect(&h, 1), Rect::new(560.0, 360.0, 320.0, 160.0));
+    assert_eq!(rect(&h, 0), Rect::new(40.0, 40.0, 580.0, 320.0));
+    assert_eq!(rect(&h, 1), Rect::new(300.0, 200.0, 580.0, 320.0));
     wait_on_disk(
         &mut h,
         project.join("map.mmd"),
-        "%% @shape api x=40 y=40 w=320 h=160",
+        "%% @shape api x=40 y=40 w=580 h=320",
     );
     let text = std::fs::read_to_string(project.join("map.mmd")).unwrap();
-    assert!(text.contains(" x=560 y=360 w=320 h=160"), "{text}");
+    assert!(text.contains(" x=300 y=200 w=580 h=320"), "{text}");
 
     // One undo puts both back.
     act(&mut h, Act::Diagram(EditAct::Undo));

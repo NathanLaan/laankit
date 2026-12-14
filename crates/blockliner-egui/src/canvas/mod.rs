@@ -11,7 +11,7 @@
 //! | Shape tool: drag, or click              | Creates a shape (click: default size)    |
 //! | Select: click, Shift+click              | Selects, toggles                         |
 //! | Select: drag a shape / handle / empty   | Moves / resizes / box-selects            |
-//! | Select: drag a handle of several shapes | Resizes them all, in proportion          |
+//! | Select: drag a handle of several shapes | Resizes them all, each where it is       |
 //! | Select: double-click a shape            | Edits its label                          |
 //! | Select: double-click a line or its label| Edits its edge label (Mermaid edges only) |
 //! | Line / Arrow: drag                      | Draws a connector (ends glue to shapes)  |
