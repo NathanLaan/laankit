@@ -11,13 +11,13 @@
 //!   the selection, a shape's handle to resize it, a selected line's end to
 //!   re-glue or free it, and empty canvas to box-select. Two or more
 //!   selected shapes have one set of handles, on a box around them all:
-//!   dragging one resizes every shape, each keeping its place in the box.
+//!   dragging one resizes every shape by the same amount, each where it is.
 
-use blockliner_core::geometry::{bounds, rescale, rescale_point, resize, resize_group, Handle};
+use blockliner_core::geometry::{bounds, resize, Handle};
 use blockliner_core::route::{drag_middle, middle_segment};
 use blockliner_core::snap::{snap, snap_point};
 use blockliner_core::{
-    Connector, ConnectorKind, Diagram, End, Mid, Point, Rect, Route, Shape, ShapeKind,
+    Connector, ConnectorKind, Diagram, End, Point, Rect, Route, Shape, ShapeKind,
 };
 use egui::{PointerButton, Response, Ui};
 
@@ -230,17 +230,12 @@ pub enum Gesture {
         original: Rect,
     },
     /// Resizing two or more selected shapes by a handle of the box around
-    /// them.
+    /// them: each changes size by the same amount, and none moves.
     ResizeGroup {
         handle: Handle,
         start: Point,
-        /// The box around the shapes when the drag began…
-        frame: Rect,
-        /// …the shapes' rectangles…
+        /// The shapes' rectangles when the drag began.
         shapes: Vec<(String, Rect)>,
-        /// …and the selected connectors (their free ends keep their place
-        /// in the box).
-        lines: Vec<(usize, Connector)>,
     },
     Endpoint {
         index: usize,
@@ -529,13 +524,10 @@ impl Canvas {
                 };
             }
             Some(Hit::Group(handle)) => {
-                let (shapes, lines) = self.selected(d);
                 return Gesture::ResizeGroup {
                     handle,
                     start,
-                    frame: bounds(shapes.iter().map(|(_, r)| *r)).unwrap_or_default(),
-                    shapes,
-                    lines,
+                    shapes: self.selected(d).0,
                 };
             }
             None => {
@@ -625,35 +617,23 @@ impl Canvas {
                     s.rect = r;
                 }
             }
-            // The box resizes as one shape would (its dragged edges snap),
-            // and everything keeps its place in it. Glued ends follow their
-            // shapes; free ends and pinned middles of selected lines scale
-            // with the box.
+            // Every shape is resized as one would be by the same handle,
+            // by the same amount: the edges on the handle's side move and the
+            // others stay, so no shape changes place. The amount snaps, not
+            // each edge, so shapes placed off the grid (with Alt) change
+            // alike. Each stops at one grid cell on its own.
             Gesture::ResizeGroup {
                 handle,
                 start,
-                frame,
                 shapes,
-                lines,
             } => {
-                let from = *frame;
-                let rects: Vec<Rect> = shapes.iter().map(|(_, r)| *r).collect();
-                let by = (now.x - start.x, now.y - start.y);
-                let to = resize_group(from, &rects, *handle, by, grid, snapping);
+                let (mut dx, mut dy) = (now.x - start.x, now.y - start.y);
+                if snapping {
+                    (dx, dy) = (snap(dx, grid), snap(dy, grid));
+                }
                 for (id, r) in shapes.iter() {
                     if let Some(s) = d.shape_mut(id) {
-                        s.rect = rescale(from, to, *r);
-                    }
-                }
-                let place = |e: &End| match e {
-                    End::Free(p) => End::Free(rescale_point(from, to, *p)),
-                    glued => glued.clone(),
-                };
-                for (i, c) in lines.iter() {
-                    if let Some(cur) = d.connectors.get_mut(*i) {
-                        cur.from = place(&c.from);
-                        cur.to = place(&c.to);
-                        cur.route = rescaled(c.route, from, to);
+                        s.rect = resize(*r, *handle, dx, dy, grid, false);
                     }
                 }
             }
@@ -818,7 +798,14 @@ impl Canvas {
             return true;
         }
         match std::mem::take(&mut self.gesture) {
-            Gesture::Move { shapes, lines, .. } | Gesture::ResizeGroup { shapes, lines, .. } => {
+            Gesture::ResizeGroup { shapes, .. } => {
+                for (id, r) in shapes {
+                    if let Some(s) = d.shape_mut(&id) {
+                        s.rect = r;
+                    }
+                }
+            }
+            Gesture::Move { shapes, lines, .. } => {
                 for (id, r) in shapes {
                     if let Some(s) = d.shape_mut(&id) {
                         s.rect = r;
@@ -946,21 +933,6 @@ fn translated(r: Route, dx: f32, dy: f32) -> Route {
     match r {
         Route::Elbow { mid: Some(m) } => Route::Elbow {
             mid: Some(m.translated(dx, dy)),
-        },
-        r => r,
-    }
-}
-
-/// A route resized with the rest of a selection: a pinned middle keeps its
-/// place in the box.
-fn rescaled(r: Route, from: Rect, to: Rect) -> Route {
-    let at = |x: f32, y: f32| rescale_point(from, to, Point::new(x, y));
-    match r {
-        Route::Elbow { mid: Some(m) } => Route::Elbow {
-            mid: Some(match m {
-                Mid::X(x) => Mid::X(at(x, from.y).x),
-                Mid::Y(y) => Mid::Y(at(from.x, y).y),
-            }),
         },
         r => r,
     }
