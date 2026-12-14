@@ -1,6 +1,6 @@
 # APT Repository Plan
 
-Status: accepted (2026-11-04). The open work is TASK-025 in `backlog/`. Publishes the LaanKit `.deb` packages (ThreadLiner, PageLiner, NoteLiner, and BlockLiner) as a signed APT repository at `https://apt.laan.dev`, hosted on GitHub Pages, so you can install them with `apt install` and update them with `apt upgrade`.
+Status: decisions made, ready for phase 1 (2026-11-04). Publishes the LaanKit `.deb` packages (ThreadLiner, PageLiner, NoteLiner, and BlockLiner) as a signed APT repository at `https://apt.laan.dev`, hosted on GitHub Pages, so you can install them with `apt install` and update them with `apt upgrade`.
 
 ## Review of the generic plan
 

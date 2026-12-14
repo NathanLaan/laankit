@@ -107,22 +107,103 @@ impl Handle {
 /// `grid` when `snapping`; the rectangle never gets smaller than one grid
 /// cell and never flips.
 pub fn resize(start: Rect, handle: Handle, dx: f32, dy: f32, grid: f32, snapping: bool) -> Rect {
+    resize_to(start, handle, (dx, dy), (grid, snapping), (grid, grid))
+}
+
+/// [`resize`], down to `min` (width, height) and no smaller.
+fn resize_to(
+    start: Rect,
+    handle: Handle,
+    (dx, dy): (f32, f32),
+    (grid, snapping): (f32, bool),
+    (min_w, min_h): (f32, f32),
+) -> Rect {
     let fit = |v: f32| if snapping { snap(v, grid) } else { v };
     let (ml, mt, mr, mb) = handle.edges();
     let (mut l, mut t, mut r, mut b) = (start.x, start.y, start.right(), start.bottom());
     if ml {
-        l = fit(l + dx).min(r - grid);
+        l = fit(l + dx).min(r - min_w);
     }
     if mr {
-        r = fit(r + dx).max(l + grid);
+        r = fit(r + dx).max(l + min_w);
     }
     if mt {
-        t = fit(t + dy).min(b - grid);
+        t = fit(t + dy).min(b - min_h);
     }
     if mb {
-        b = fit(b + dy).max(t + grid);
+        b = fit(b + dy).max(t + min_h);
     }
     Rect::new(l, t, r - l, b - t)
+}
+
+/// The box around `rects`; `None` when there are none.
+pub fn bounds(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
+    rects.into_iter().fold(None, |acc, r| {
+        Some(match acc {
+            None => r,
+            Some(a) => {
+                let (x, y) = (a.x.min(r.x), a.y.min(r.y));
+                Rect::new(
+                    x,
+                    y,
+                    a.right().max(r.right()) - x,
+                    a.bottom().max(r.bottom()) - y,
+                )
+            }
+        })
+    })
+}
+
+/// The box `start` around `shapes`, with `handle` dragged by (`dx`, `dy`),
+/// for resizing them together ([`rescale`] then places each in the result).
+/// The box's moved edges snap to `grid` when `snapping`. It stops where the
+/// narrowest (or shortest) of `shapes` would go under one grid cell, and
+/// never flips. A shape already under a cell keeps the box from shrinking
+/// that way at all.
+pub fn resize_group(
+    start: Rect,
+    shapes: &[Rect],
+    handle: Handle,
+    (dx, dy): (f32, f32),
+    grid: f32,
+    snapping: bool,
+) -> Rect {
+    // The box's size at which the smallest shape is one cell.
+    let least = |side: f32, smallest: f32| {
+        if smallest > 0.0 {
+            (side * grid / smallest).min(side)
+        } else {
+            side
+        }
+    };
+    let narrowest = shapes.iter().map(|r| r.w).fold(f32::INFINITY, f32::min);
+    let shortest = shapes.iter().map(|r| r.h).fold(f32::INFINITY, f32::min);
+    let min = (least(start.w, narrowest), least(start.h, shortest));
+    resize_to(start, handle, (dx, dy), (grid, snapping), min)
+}
+
+/// `p`, as far across and down `to` as it was in `from`.
+pub fn rescale_point(from: Rect, to: Rect, p: Point) -> Point {
+    let along = |v: f32, a: f32, len: f32, b: f32, new: f32| {
+        // Unchanged on this axis: exactly where it was.
+        if len <= 0.0 || (a == b && len == new) {
+            v + (b - a)
+        } else {
+            b + (v - a) * new / len
+        }
+    };
+    Point::new(
+        along(p.x, from.x, from.w, to.x, to.w),
+        along(p.y, from.y, from.h, to.y, to.h),
+    )
+}
+
+/// `r`, placed in `to` as it was in `from`: its position and its size change
+/// by the same ratio as the box's.
+pub fn rescale(from: Rect, to: Rect, r: Rect) -> Rect {
+    let a = rescale_point(from, to, Point::new(r.x, r.y));
+    let b = rescale_point(from, to, Point::new(r.right(), r.bottom()));
+    Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
 }
 
 /// How far a subroutine's inner lines sit in from its sides.
@@ -602,6 +683,64 @@ mod tests {
         assert!(r.contains_rect(&Rect::new(10.0, 20.0, 40.0, 5.0)));
         assert_eq!(Handle::SE.position(&r), Point::new(50.0, 40.0));
         assert_eq!(Handle::N.position(&r), Point::new(30.0, 10.0));
+    }
+
+    #[test]
+    fn bounds_surround_every_rectangle() {
+        assert_eq!(bounds([]), None);
+        let a = Rect::new(100.0, 100.0, 160.0, 60.0);
+        let b = Rect::new(400.0, 300.0, 160.0, 60.0);
+        assert_eq!(bounds([a]), Some(a));
+        assert_eq!(bounds([b, a]), Some(Rect::new(100.0, 100.0, 460.0, 260.0)));
+    }
+
+    #[test]
+    fn a_group_resizes_in_proportion() {
+        let a = Rect::new(100.0, 100.0, 160.0, 60.0);
+        let b = Rect::new(400.0, 300.0, 160.0, 60.0);
+        let from = bounds([a, b]).unwrap();
+        // The bottom-right handle, out by half the box: snapped.
+        let to = resize_group(from, &[a, b], Handle::SE, (233.0, 128.0), 20.0, true);
+        assert_eq!(to, Rect::new(100.0, 100.0, 700.0, 380.0));
+        // Twice the size from the top left corner, then back.
+        let to = Rect::new(100.0, 100.0, 920.0, 520.0);
+        assert_eq!(rescale(from, to, a), Rect::new(100.0, 100.0, 320.0, 120.0));
+        assert_eq!(rescale(from, to, b), Rect::new(700.0, 500.0, 320.0, 120.0));
+        assert_eq!(rescale(to, from, rescale(from, to, b)), b);
+        // A side handle changes one direction only.
+        let to = resize_group(from, &[a, b], Handle::W, (-460.0, 77.0), 20.0, true);
+        assert_eq!(to, Rect::new(-360.0, 100.0, 920.0, 260.0));
+        assert_eq!(rescale(from, to, a), Rect::new(-360.0, 100.0, 320.0, 60.0));
+        assert_eq!(rescale(from, to, b), Rect::new(240.0, 300.0, 320.0, 60.0));
+        // Nothing moved: nothing changes.
+        assert_eq!(rescale(from, from, b), b);
+        // A point (a line's free end) keeps its place in the box.
+        assert_eq!(
+            rescale_point(from, to, Point::new(330.0, 230.0)),
+            Point::new(100.0, 230.0)
+        );
+    }
+
+    #[test]
+    fn a_group_stops_at_its_smallest_shapes_cell() {
+        // `a` is 160 wide and `small` 40: at a quarter of the width `small`
+        // is one 20 px cell, and the box stops there, not flipped.
+        let a = Rect::new(100.0, 100.0, 160.0, 60.0);
+        let small = Rect::new(400.0, 300.0, 40.0, 20.0);
+        let from = bounds([a, small]).unwrap();
+        assert_eq!(from, Rect::new(100.0, 100.0, 340.0, 220.0));
+        let to = resize_group(from, &[a, small], Handle::E, (-5000.0, 0.0), 20.0, true);
+        assert_eq!(to, Rect::new(100.0, 100.0, 170.0, 220.0));
+        assert_eq!(rescale(from, to, small).w, 20.0);
+        // `small` is one cell high already: the box can't get shorter, but
+        // it can get taller.
+        let up = resize_group(from, &[a, small], Handle::N, (0.0, 90.0), 20.0, true);
+        assert_eq!(up, from);
+        let down = resize_group(from, &[a, small], Handle::S, (0.0, 220.0), 20.0, true);
+        assert_eq!(down.h, 440.0);
+        // Without snapping, exactly where it's put.
+        let free = resize_group(from, &[a, small], Handle::NW, (-7.0, -3.0), 20.0, false);
+        assert_eq!(free, Rect::new(93.0, 97.0, 347.0, 223.0));
     }
 
     #[test]

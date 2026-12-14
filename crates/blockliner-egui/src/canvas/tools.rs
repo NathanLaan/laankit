@@ -9,13 +9,15 @@
 //!   sideways; a double-click on it puts the route back to automatic.
 //! - Select: click to select (Shift toggles); drag a shape or line to move
 //!   the selection, a shape's handle to resize it, a selected line's end to
-//!   re-glue or free it, and empty canvas to box-select.
+//!   re-glue or free it, and empty canvas to box-select. Two or more
+//!   selected shapes have one set of handles, on a box around them all:
+//!   dragging one resizes every shape, each keeping its place in the box.
 
-use blockliner_core::geometry::{resize, Handle};
+use blockliner_core::geometry::{bounds, rescale, rescale_point, resize, resize_group, Handle};
 use blockliner_core::route::{drag_middle, middle_segment};
 use blockliner_core::snap::{snap, snap_point};
 use blockliner_core::{
-    Connector, ConnectorKind, Diagram, End, Point, Rect, Route, Shape, ShapeKind,
+    Connector, ConnectorKind, Diagram, End, Mid, Point, Rect, Route, Shape, ShapeKind,
 };
 use egui::{PointerButton, Response, Ui};
 
@@ -187,6 +189,8 @@ impl Tool {
 pub enum Hit {
     /// A handle of the (single) selected shape.
     Handle(String, Handle),
+    /// A handle of the box around two or more selected shapes.
+    Group(Handle),
     /// An end of the (single) selected connector: `true` for its `to` end.
     Endpoint(usize, bool),
     /// The middle-segment handle of the (single) selected right-angle
@@ -225,6 +229,19 @@ pub enum Gesture {
         start: Point,
         original: Rect,
     },
+    /// Resizing two or more selected shapes by a handle of the box around
+    /// them.
+    ResizeGroup {
+        handle: Handle,
+        start: Point,
+        /// The box around the shapes when the drag began…
+        frame: Rect,
+        /// …the shapes' rectangles…
+        shapes: Vec<(String, Rect)>,
+        /// …and the selected connectors (their free ends keep their place
+        /// in the box).
+        lines: Vec<(usize, Connector)>,
+    },
     Endpoint {
         index: usize,
         /// The `to` end, else the `from` end.
@@ -260,6 +277,8 @@ pub struct Mods {
 #[derive(Clone, Copy)]
 struct Reach {
     handle: f32,
+    /// How far outside the selected shapes their shared handles sit.
+    group: f32,
     line: f32,
     anchor: f32,
 }
@@ -285,6 +304,7 @@ impl Canvas {
         let to_model = |s: egui::Pos2| pt(view.to_model(origin, s));
         let reach = Reach {
             handle: super::HANDLE_HIT / view.zoom,
+            group: super::GROUP_PAD / view.zoom,
             line: super::LINE_HIT / view.zoom,
             anchor: super::ANCHOR_HIT / view.zoom,
         };
@@ -367,8 +387,15 @@ impl Canvas {
         out
     }
 
+    /// The box around the selected shapes when there are two or more: they
+    /// resize together, by handles on this box (drawn, and grabbed,
+    /// `GROUP_PAD` screen points outside it).
+    pub fn group_frame(&self, d: &Diagram) -> Option<Rect> {
+        group_frame(d, &self.selection)
+    }
+
     /// In order: an end of the single selected line, a handle of the single
-    /// selected shape, a line, a shape.
+    /// selected shape or of the box around several, a line, a shape.
     fn hit(&self, d: &Diagram, p: Point, reach: Reach) -> Option<Hit> {
         let near = |c: Point, r: f32| (c.x - p.x).abs() <= r && (c.y - p.y).abs() <= r;
         if let ([], [i]) = (self.selection.as_slice(), self.lines.as_slice()) {
@@ -401,6 +428,15 @@ impl Canvas {
                 if let Some(h) = handle {
                     return Some(Hit::Handle(id.clone(), h));
                 }
+            }
+        }
+        if let Some(frame) = self.group_frame(d) {
+            let at = padded(&frame, reach.group);
+            let handle = Handle::ALL
+                .into_iter()
+                .find(|h| near(h.position(&at), reach.handle));
+            if let Some(h) = handle {
+                return Some(Hit::Group(h));
             }
         }
         if let Some(i) = self.line_at(d, p, reach) {
@@ -492,6 +528,16 @@ impl Canvas {
                     original,
                 };
             }
+            Some(Hit::Group(handle)) => {
+                let (shapes, lines) = self.selected(d);
+                return Gesture::ResizeGroup {
+                    handle,
+                    start,
+                    frame: bounds(shapes.iter().map(|(_, r)| *r)).unwrap_or_default(),
+                    shapes,
+                    lines,
+                };
+            }
             None => {
                 return Gesture::Marquee {
                     start,
@@ -506,19 +552,29 @@ impl Canvas {
         if let Some(item) = item {
             self.select(item, mods.shift);
         }
+        let (shapes, lines) = self.selected(d);
         Gesture::Move {
             start,
-            shapes: self
-                .selection
-                .iter()
-                .filter_map(|id| d.shape(id).map(|s| (id.clone(), s.rect)))
-                .collect(),
-            lines: self
-                .lines
-                .iter()
-                .filter_map(|&i| d.connectors.get(i).map(|c| (i, c.clone())))
-                .collect(),
+            shapes,
+            lines,
         }
+    }
+
+    /// The selected shapes' rectangles and the selected connectors, as they
+    /// are now: what a drag of the selection starts from.
+    #[allow(clippy::type_complexity)]
+    fn selected(&self, d: &Diagram) -> (Vec<(String, Rect)>, Vec<(usize, Connector)>) {
+        let shapes = self
+            .selection
+            .iter()
+            .filter_map(|id| d.shape(id).map(|s| (id.clone(), s.rect)))
+            .collect();
+        let lines = self
+            .lines
+            .iter()
+            .filter_map(|&i| d.connectors.get(i).map(|c| (i, c.clone())))
+            .collect();
+        (shapes, lines)
     }
 
     fn update(&mut self, d: &mut Diagram, now: Point, reach: Reach, snapping: bool) {
@@ -567,6 +623,38 @@ impl Canvas {
                 let r = resize(*original, *handle, dx, dy, grid, snapping);
                 if let Some(s) = d.shape_mut(id) {
                     s.rect = r;
+                }
+            }
+            // The box resizes as one shape would (its dragged edges snap),
+            // and everything keeps its place in it. Glued ends follow their
+            // shapes; free ends and pinned middles of selected lines scale
+            // with the box.
+            Gesture::ResizeGroup {
+                handle,
+                start,
+                frame,
+                shapes,
+                lines,
+            } => {
+                let from = *frame;
+                let rects: Vec<Rect> = shapes.iter().map(|(_, r)| *r).collect();
+                let by = (now.x - start.x, now.y - start.y);
+                let to = resize_group(from, &rects, *handle, by, grid, snapping);
+                for (id, r) in shapes.iter() {
+                    if let Some(s) = d.shape_mut(id) {
+                        s.rect = rescale(from, to, *r);
+                    }
+                }
+                let place = |e: &End| match e {
+                    End::Free(p) => End::Free(rescale_point(from, to, *p)),
+                    glued => glued.clone(),
+                };
+                for (i, c) in lines.iter() {
+                    if let Some(cur) = d.connectors.get_mut(*i) {
+                        cur.from = place(&c.from);
+                        cur.to = place(&c.to);
+                        cur.route = rescaled(c.route, from, to);
+                    }
                 }
             }
             Gesture::Endpoint {
@@ -664,6 +752,7 @@ impl Canvas {
             Gesture::Idle
             | Gesture::Move { .. }
             | Gesture::Resize { .. }
+            | Gesture::ResizeGroup { .. }
             | Gesture::Endpoint { .. }
             | Gesture::Middle { .. } => false,
         }
@@ -729,7 +818,7 @@ impl Canvas {
             return true;
         }
         match std::mem::take(&mut self.gesture) {
-            Gesture::Move { shapes, lines, .. } => {
+            Gesture::Move { shapes, lines, .. } | Gesture::ResizeGroup { shapes, lines, .. } => {
                 for (id, r) in shapes {
                     if let Some(s) = d.shape_mut(&id) {
                         s.rect = r;
@@ -860,6 +949,37 @@ fn translated(r: Route, dx: f32, dy: f32) -> Route {
         },
         r => r,
     }
+}
+
+/// A route resized with the rest of a selection: a pinned middle keeps its
+/// place in the box.
+fn rescaled(r: Route, from: Rect, to: Rect) -> Route {
+    let at = |x: f32, y: f32| rescale_point(from, to, Point::new(x, y));
+    match r {
+        Route::Elbow { mid: Some(m) } => Route::Elbow {
+            mid: Some(match m {
+                Mid::X(x) => Mid::X(at(x, from.y).x),
+                Mid::Y(y) => Mid::Y(at(from.x, y).y),
+            }),
+        },
+        r => r,
+    }
+}
+
+/// The box around the shapes in `selection`, when two or more of them are
+/// in the diagram.
+pub(super) fn group_frame(d: &Diagram, selection: &[String]) -> Option<Rect> {
+    let mut rects = selection
+        .iter()
+        .filter_map(|id| d.shape(id))
+        .map(|s| s.rect);
+    let (a, b) = (rects.next()?, rects.next()?);
+    bounds([a, b].into_iter().chain(rects))
+}
+
+/// `r`, `pad` wider on every side.
+pub(super) fn padded(r: &Rect, pad: f32) -> Rect {
+    Rect::new(r.x - pad, r.y - pad, r.w + 2.0 * pad, r.h + 2.0 * pad)
 }
 
 /// Adds `x` to `list`, or removes it if it's there.

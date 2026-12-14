@@ -33,6 +33,9 @@ pub const DOT_PITCH: f32 = 5.0;
 pub const ARROW: f32 = 12.0;
 /// Handles are this many screen points square, at any zoom.
 pub const HANDLE_SIZE: f32 = 8.0;
+/// The handles of a box around several selected shapes: radius in screen
+/// points.
+const GROUP_DOT: f32 = 4.5;
 /// Endpoint handles and anchor hints: radius in screen points.
 const DOT: f32 = 4.5;
 /// The limitation badge's text size, in screen points at any zoom.
@@ -226,6 +229,31 @@ pub fn diagram(
         if let Some(s) = d.shape(id) {
             let r = screen_rect(view, origin, &s.rect).expand(2.0);
             painter.rect_stroke(r, 0.0, Stroke::new(1.5, p.accent), StrokeKind::Middle);
+        }
+    }
+
+    // Two or more selected shapes resize together: a dashed box around them
+    // all, with round handles, so it can't be taken for one shape's.
+    if let Some(frame) = super::tools::group_frame(d, o.selection) {
+        let r = screen_rect(view, origin, &frame).expand(super::GROUP_PAD);
+        let stroke = Stroke::new(1.0, p.accent);
+        let corners = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        painter.extend(egui::Shape::dashed_line(&corners, stroke, 5.0, 4.0));
+        let across = [r.left(), r.center().x, r.right()];
+        let down = [r.top(), r.center().y, r.bottom()];
+        for (i, x) in across.into_iter().enumerate() {
+            for (j, y) in down.into_iter().enumerate() {
+                if (i, j) != (1, 1) {
+                    let at = Pos2::new(x, y);
+                    painter.circle(at, GROUP_DOT, p.bg_base, Stroke::new(1.5, p.accent));
+                }
+            }
         }
     }
 
