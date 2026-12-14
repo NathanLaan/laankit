@@ -390,6 +390,57 @@ fn export_writes_an_svg() {
     assert!(svg.contains("<svg") && svg.contains("API Gateway"), "{svg}");
 }
 
+/// Two or more selected shapes share one set of resize handles, on a box
+/// around them all: a drag of one resizes every shape, and saves.
+#[test]
+fn several_selected_shapes_resize_together_and_save() {
+    use blockliner_core::geometry::Handle;
+    use blockliner_core::Rect;
+    use blockliner_egui::canvas::GROUP_PAD;
+    use blockliner_egui::EditAct;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut h, project) = open_project(tmp.path());
+    open_diagram(&mut h, "Map");
+    let rect = |h: &H, i: usize| h.state().diagram_editor().diagram.shapes[i].rect;
+    let frame = |h: &H| {
+        let ed = h.state().diagram_editor();
+        ed.canvas.group_frame(&ed.diagram)
+    };
+
+    // A second box, 160 × 80 like the first (at 40, 40).
+    h.key_press(Key::R);
+    h.run_steps(2);
+    let (from, to) = (at(&h, 300.0, 200.0), at(&h, 460.0, 280.0));
+    draw(&mut h, from, to);
+    assert_eq!(rect(&h, 1), Rect::new(300.0, 200.0, 160.0, 80.0));
+    // One shape selected: no box.
+    assert_eq!(frame(&h), None);
+
+    act(&mut h, Act::Diagram(EditAct::SelectAll));
+    let around = frame(&h).expect("a box around both");
+    assert_eq!(around, Rect::new(40.0, 40.0, 420.0, 240.0));
+
+    // The bottom-right handle, out by the box's own size: everything
+    // doubles, measured from the top left corner.
+    let grab = Handle::SE.position(&around);
+    let grab = at(&h, grab.x + GROUP_PAD, grab.y + GROUP_PAD);
+    drag(&mut h, grab, grab + egui::vec2(420.0, 240.0));
+    assert_eq!(rect(&h, 0), Rect::new(40.0, 40.0, 320.0, 160.0));
+    assert_eq!(rect(&h, 1), Rect::new(560.0, 360.0, 320.0, 160.0));
+    wait_on_disk(
+        &mut h,
+        project.join("map.mmd"),
+        "%% @shape api x=40 y=40 w=320 h=160",
+    );
+    let text = std::fs::read_to_string(project.join("map.mmd")).unwrap();
+    assert!(text.contains(" x=560 y=360 w=320 h=160"), "{text}");
+
+    // One undo puts both back.
+    act(&mut h, Act::Diagram(EditAct::Undo));
+    assert_eq!(rect(&h, 0), Rect::new(40.0, 40.0, 160.0, 80.0));
+    assert_eq!(rect(&h, 1), Rect::new(300.0, 200.0, 160.0, 80.0));
+}
+
 #[test]
 fn a_fill_opacity_autosaves_and_exports() {
     use blockliner_core::style::Opacity;

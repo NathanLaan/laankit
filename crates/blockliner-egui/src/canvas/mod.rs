@@ -11,6 +11,7 @@
 //! | Shape tool: drag, or click              | Creates a shape (click: default size)    |
 //! | Select: click, Shift+click              | Selects, toggles                         |
 //! | Select: drag a shape / handle / empty   | Moves / resizes / box-selects            |
+//! | Select: drag a handle of several shapes | Resizes them all, in proportion          |
 //! | Select: double-click a shape            | Edits its label                          |
 //! | Select: double-click a line or its label| Edits its edge label (Mermaid edges only) |
 //! | Line / Arrow: drag                      | Draws a connector (ends glue to shapes)  |
@@ -49,6 +50,9 @@ use view::View;
 
 /// How close (in screen points) the pointer must be to grab a handle…
 const HANDLE_HIT: f32 = 6.0;
+/// How far (in screen points) outside two or more selected shapes the box
+/// with their shared resize handles is drawn.
+pub const GROUP_PAD: f32 = 6.0;
 /// …to pick a line…
 const LINE_HIT: f32 = 5.0;
 /// …and for a line end to glue to an anchor rather than the shape's body.
@@ -826,7 +830,9 @@ impl Canvas {
             CursorIcon::Grabbing
         } else if space && hovered {
             CursorIcon::Grab
-        } else if let Gesture::Resize { handle, .. } = &self.gesture {
+        } else if let Gesture::Resize { handle, .. } | Gesture::ResizeGroup { handle, .. } =
+            &self.gesture
+        {
             resize_cursor(*handle)
         } else if matches!(self.gesture, Gesture::Move { .. }) {
             CursorIcon::Move
@@ -844,7 +850,7 @@ impl Canvas {
             CursorIcon::Crosshair
         } else {
             match &self.hover {
-                Some(Hit::Handle(_, h)) => resize_cursor(*h),
+                Some(Hit::Handle(_, h) | Hit::Group(h)) => resize_cursor(*h),
                 Some(Hit::Endpoint(..)) => CursorIcon::Crosshair,
                 Some(Hit::Middle(_, true)) => CursorIcon::ResizeHorizontal,
                 Some(Hit::Middle(_, false)) => CursorIcon::ResizeVertical,
