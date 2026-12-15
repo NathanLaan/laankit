@@ -22,7 +22,7 @@ use laankit_egui::about::UpdateStatus;
 use noteliner_core::links::LinkGraph;
 use noteliner_core::mcp::{self, ConfirmFuture, McpHost, McpServer};
 use noteliner_core::project::{FileKind, Project, TrashUnavailable, Written};
-use noteliner_core::tree;
+use noteliner_core::tree::{self, OtherFile};
 use noteliner_core::window_state::WindowState;
 use noteliner_core::workspace::{Shared, Workspace};
 use noteliner_core::{export, frontmatter, import, templates};
@@ -123,6 +123,8 @@ pub enum Event {
         index: Value,
         /// Every folder under it, by path.
         folders: Vec<String>,
+        /// The files in them that are not notes or diagrams.
+        others: Vec<OtherFile>,
         /// It holds more files than NoteLiner reads.
         truncated: bool,
     },
@@ -163,6 +165,8 @@ pub enum Event {
     Tree {
         index: Value,
         folders: Vec<String>,
+        /// The files in the folders that are not notes or diagrams.
+        others: Vec<OtherFile>,
     },
     /// A folder was made: show it, open.
     FolderCreated(String),
@@ -520,6 +524,7 @@ impl Core {
         Event::Tree {
             index: project.index.clone().unwrap_or(Value::Null),
             folders: project.folders().to_vec(),
+            others: project.others().to_vec(),
         }
     }
 }
@@ -695,6 +700,7 @@ impl Backend {
                     folder,
                     index: opened.index,
                     folders: opened.folders,
+                    others: opened.others,
                     truncated: opened.truncated,
                 },
                 Err(e) => Event::OpenFailed(e.to_string()),

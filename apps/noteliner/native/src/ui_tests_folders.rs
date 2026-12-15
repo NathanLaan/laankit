@@ -170,7 +170,7 @@ fn touch(path: &Path) {
     f.set_modified(later).unwrap();
 }
 
-fn touch_dir(path: &Path) {
+pub(crate) fn touch_dir(path: &Path) {
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
     let mut options = std::fs::File::options();
     options.read(true);
@@ -215,6 +215,8 @@ fn a_plain_folder_opens_with_its_sub_folders() {
             "Folder Meetings",
             "map",
             "plan",
+            // The PDF beside them, by its name on disk.
+            "report.pdf",
             "top"
         ]
     );
@@ -238,6 +240,7 @@ fn a_plain_folder_opens_with_its_sub_folders() {
             "Folder Work",
             "Folder Meetings",
             "kickoff",
+            "report.pdf",
             "plan",
             "map",
             "top"

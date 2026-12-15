@@ -194,6 +194,8 @@ pub struct Opened {
     pub index: Value,
     /// Every folder under the project, by path.
     pub folders: Vec<String>,
+    /// The files in those folders that are not notes or diagrams.
+    pub others: Vec<tree::OtherFile>,
     /// The folder has more files than NoteLiner reads ([`tree::MAX_FILES`]).
     pub truncated: bool,
 }
@@ -254,6 +256,9 @@ pub struct Project {
     pub trash: Trash,
     /// The folders under the project, from the last walk.
     folders: Vec<String>,
+    /// The files that are not notes or diagrams, from the last walk. They
+    /// are listed and nothing more: the index never holds them.
+    others: Vec<tree::OtherFile>,
     /// Each file's size at the last walk, to match a file renamed outside.
     sizes: HashMap<String, u64>,
     /// Each folder's modification time at the last walk.
@@ -280,6 +285,7 @@ impl Project {
             write_frontmatter: true,
             trash: system_trash(),
             folders: Vec::new(),
+            others: Vec::new(),
             sizes: HashMap::new(),
             times: HashMap::new(),
             index_time: None,
@@ -396,6 +402,7 @@ impl Project {
         Ok(Opened {
             index: self.index.clone().unwrap_or(Value::Null),
             folders: self.folders.clone(),
+            others: self.others.clone(),
             truncated,
         })
     }
@@ -404,16 +411,18 @@ impl Project {
         self.path = None;
         self.index = None;
         self.folders.clear();
+        self.others.clear();
         self.sizes.clear();
         self.times.clear();
         self.index_time = None;
     }
 
-    /// Keeps what a walk found: the folders, each file's size, and each
-    /// folder's time.
+    /// Keeps what a walk found: the folders, the other files, each file's
+    /// size, and each folder's time.
     fn adopt(&mut self, walk: tree::Walk) {
         self.sizes = walk.files.into_iter().map(|f| (f.path, f.size)).collect();
         self.folders = walk.folders;
+        self.others = walk.others;
         self.times = walk.times;
     }
 
@@ -453,7 +462,11 @@ impl Project {
         if !index_changed && !folders_changed {
             return Ok(None);
         }
-        let before = (self.index.clone(), self.folders.clone());
+        let before = (
+            self.index.clone(),
+            self.folders.clone(),
+            self.others.clone(),
+        );
         if index_changed {
             let read = fs::read_to_string(&index_path)
                 .ok()
@@ -477,7 +490,9 @@ impl Project {
         if on_disk != self.index {
             self.write_index()?;
         }
-        if before.0 == self.index && before.1 == self.folders {
+        // A PDF added or removed changes neither the index nor the folders,
+        // and the Files pane still has a row to add or drop.
+        if before.0 == self.index && before.1 == self.folders && before.2 == self.others {
             return Ok(None);
         }
         Ok(Some(changes))
@@ -968,6 +983,12 @@ impl Project {
     // --- Folders --------------------------------------------------------------
 
     /// Every folder under the project, by path, parents before children.
+    /// The files in the project's folders that are not notes or diagrams,
+    /// from the last walk, in path order.
+    pub fn others(&self) -> &[tree::OtherFile] {
+        &self.others
+    }
+
     pub fn folders(&self) -> &[String] {
         &self.folders
     }
@@ -1360,27 +1381,30 @@ pub fn apply_deck_flag(entry: &mut Value, data: &Data) -> bool {
 }
 
 pub(crate) fn stat_times(path: &Path) -> (String, String) {
+    match fs::metadata(path) {
+        Ok(m) => times_of(&m),
+        Err(_) => (now_iso(), now_iso()),
+    }
+}
+
+/// When a file was made and last changed, from what the system says of it.
+pub(crate) fn times_of(m: &fs::Metadata) -> (String, String) {
     let iso = |t: std::time::SystemTime| {
         chrono::DateTime::<chrono::Utc>::from(t)
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     };
-    match fs::metadata(path) {
-        Ok(m) => {
-            let mtime = m.modified().map(iso).unwrap_or_else(|_| now_iso());
-            let birth = m
-                .created()
-                .ok()
-                .filter(|t| {
-                    t.duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() > 0)
-                        .unwrap_or(false)
-                })
-                .map(iso)
-                .unwrap_or_else(|| mtime.clone());
-            (birth, mtime)
-        }
-        Err(_) => (now_iso(), now_iso()),
-    }
+    let mtime = m.modified().map(iso).unwrap_or_else(|_| now_iso());
+    let birth = m
+        .created()
+        .ok()
+        .filter(|t| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() > 0)
+                .unwrap_or(false)
+        })
+        .map(iso)
+        .unwrap_or_else(|| mtime.clone());
+    (birth, mtime)
 }
 
 /// A trash that is a folder: files and folders move into `dir` under their
@@ -2362,5 +2386,51 @@ mod tests {
         assert!(p.rescan().unwrap().is_some());
         assert_eq!(p.index.as_ref().unwrap()["tagMeta"]["m"]["color"], "Tomato");
         assert!(p.rescan().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn other_files_are_listed_and_never_indexed() {
+        let Fixture { dir, mut p, .. } = project().await;
+        p.create_file("Kickoff Notes", &json!([]), None, Some("Work"))
+            .await
+            .unwrap();
+        fs::write(dir.join("Work/budget.pdf"), b"%PDF").unwrap();
+        fs::write(dir.join("logo.png"), b"png").unwrap();
+        touch_dir(&dir);
+        touch_dir(&dir.join("Work"));
+
+        // A check reports the change, though no note or folder changed.
+        let c = p.rescan().unwrap().expect("the other files are new");
+        assert!(c.is_empty());
+        let paths =
+            |p: &Project| -> Vec<String> { p.others().iter().map(|o| o.path.clone()).collect() };
+        assert_eq!(paths(&p), ["Work/budget.pdf", "logo.png"]);
+        assert!(p.rescan().unwrap().is_none());
+
+        // The index has the note and nothing else, in memory and on disk.
+        let on_disk: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("noteliner.json")).unwrap()).unwrap();
+        for index in [p.index.as_ref().unwrap(), &on_disk] {
+            let files = index["files"].as_array().unwrap();
+            assert_eq!(files.len(), 1);
+            assert!(!index.to_string().contains("budget"));
+        }
+        // And the files are as they were.
+        assert_eq!(fs::read(dir.join("Work/budget.pdf")).unwrap(), b"%PDF");
+
+        // Opening the folder again lists them from the start.
+        let opened = p.open(&dir).await.unwrap();
+        assert_eq!(opened.others.len(), 2);
+        assert_eq!(opened.index["files"].as_array().unwrap().len(), 1);
+
+        // One removed by another program goes at the next check.
+        fs::remove_file(dir.join("Work/budget.pdf")).unwrap();
+        touch_dir(&dir.join("Work"));
+        assert!(p.rescan().unwrap().is_some());
+        assert_eq!(paths(&p), ["logo.png"]);
+
+        // Closing the project forgets them.
+        p.close();
+        assert!(p.others().is_empty());
     }
 }

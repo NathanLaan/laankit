@@ -1,6 +1,6 @@
 # NoteLiner: Other Files in the Files Pane Plan
 
-Status: for review (2026-12-14). Lists the files in a project's folders that are not notes or diagrams, such as PDF, PNG, SVG, and JPEG files, in the Files pane. Each has a right-click menu with Open, Open in File System, and Copy Path.
+Status: phase 1 implemented, with Q1 to Q8 answered as recommended. Phase 2 (Q6: rename, move, delete, and drag) is not started. Still to check by eye: the icons and the muted colour in a light and a dark theme, and that Open and Open in File System start the right app. Lists the files in a project's folders that are not notes or diagrams, such as PDF, PNG, SVG, and JPEG files, in the Files pane. Each has a right-click menu with Open, Open in File System, and Copy Path.
 
 ## Summary
 
@@ -81,6 +81,8 @@ All of these icons are already in `crates/laankit-egui/src/icons.rs`.
 | Right-click | Selects the row and opens the menu below. |
 | Arrow keys in the pane, `Ctrl+PgUp`, `Ctrl+PgDn` | Step through notes and diagrams only, as today. |
 | Drag | Nothing in phase 1. See Q6. |
+| Delete (`Ctrl+D`) with the row selected | Deletes nothing. A message says "NoteLiner deletes notes, diagrams, and folders only." Without this, Delete would act on the open note behind the selection. |
+| `F2` with the row selected | Nothing. |
 
 | Menu item | Does |
 |---|---|

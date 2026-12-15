@@ -15,7 +15,7 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
 use crate::frontmatter;
-use crate::project::{stat_times, FileKind, INDEX_FILE};
+use crate::project::{stat_times, times_of, FileKind, INDEX_FILE};
 
 /// The walk stops after this many files and folders, so that opening a home
 /// folder by mistake doesn't hang the app.
@@ -29,12 +29,39 @@ pub struct WalkFile {
     pub size: u64,
 }
 
+/// A file in a project folder that is not a note or a diagram, such as a PDF
+/// or a picture. NoteLiner lists it and leaves it alone: it has no id, and
+/// nothing about it is written to the index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OtherFile {
+    /// The path from the project folder, such as `work/budget.pdf`.
+    pub path: String,
+    pub size: u64,
+    /// When the file was made and last changed, as the index writes times.
+    pub created_at: String,
+    pub modified_at: String,
+}
+
+impl OtherFile {
+    /// The folder the file is in; empty at the top of the project.
+    pub fn folder(&self) -> &str {
+        folder_of(&self.path)
+    }
+
+    /// The file's name on disk, with its extension.
+    pub fn name(&self) -> &str {
+        file_name(&self.path)
+    }
+}
+
 /// What is on disk under a project folder.
 #[derive(Clone, Debug, Default)]
 pub struct Walk {
     /// Every folder, by path, parents before children.
     pub folders: Vec<String>,
     pub files: Vec<WalkFile>,
+    /// The files that are not notes or diagrams, in path order.
+    pub others: Vec<OtherFile>,
     /// The walk stopped at [`MAX_FILES`].
     pub truncated: bool,
     /// Each folder's modification time, the project folder as `""`.
@@ -159,15 +186,26 @@ pub fn walk(root: &Path) -> Walk {
             if kind.is_dir() {
                 out.folders.push(path.clone());
                 subfolders.push(path);
-            } else if is_project_file(&name) && !(folder.is_empty() && name == INDEX_FILE) {
+            } else if !(folder.is_empty() && name == INDEX_FILE) {
                 // A link to a file is read; a link to a folder is not followed.
                 let Ok(meta) = fs::metadata(entry.path()) else {
                     continue;
                 };
-                if meta.is_file() {
+                if !meta.is_file() {
+                    continue;
+                }
+                if is_project_file(&name) {
                     out.files.push(WalkFile {
                         path,
                         size: meta.len(),
+                    });
+                } else {
+                    let (created_at, modified_at) = times_of(&meta);
+                    out.others.push(OtherFile {
+                        path,
+                        size: meta.len(),
+                        created_at,
+                        modified_at,
                     });
                 }
             }
@@ -179,6 +217,7 @@ pub fn walk(root: &Path) -> Walk {
         stack.extend(subfolders.into_iter().rev());
     }
     out.folders.sort();
+    out.others.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }
 
@@ -441,6 +480,24 @@ mod tests {
                 .size,
             3
         );
+        // The other files: whatever their extension, or with none. Not the
+        // index, a name that starts with `.` or `_`, or anything in a folder
+        // that does.
+        touch(root, "work/photo.PNG", "12345");
+        touch(root, "work/LICENSE", "x");
+        touch(root, "_draft.png", "x");
+        touch(root, ".hidden.pdf", "x");
+        let w = walk(root);
+        let others: Vec<&str> = w.others.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(others, ["report.pdf", "work/LICENSE", "work/photo.PNG"]);
+        let photo = &w.others[2];
+        assert_eq!((photo.folder(), photo.name()), ("work", "photo.PNG"));
+        assert_eq!(photo.size, 5);
+        assert!(chrono::DateTime::parse_from_rfc3339(&photo.modified_at).is_ok());
+        assert!(chrono::DateTime::parse_from_rfc3339(&photo.created_at).is_ok());
+        assert_eq!(w.others[0].folder(), "");
+        // The notes and diagrams are as they were.
+        assert_eq!(w.files.len(), 4);
         // Every folder was stamped, the project folder as "".
         for f in ["", "empty", "work", "work/meetings", "work/meetings/deep"] {
             assert!(w.times.contains_key(f), "{f}");

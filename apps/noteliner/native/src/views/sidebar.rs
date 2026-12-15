@@ -69,6 +69,9 @@ pub struct SidebarProps<'a> {
     pub selected: Option<&'a str>,
     /// The folder selected in the tree, if one is.
     pub selected_folder: Option<&'a str>,
+    /// The files that are not notes or diagrams, and the selected one.
+    pub others: &'a [crate::model::OtherFile],
+    pub selected_other: Option<&'a str>,
     /// The open note's text, without its frontmatter (for the outline), and
     /// the caret's line in it.
     pub text: &'a str,
@@ -154,6 +157,8 @@ pub fn show(
         hidden: props.hidden_tags,
         selected: props.selected,
         selected_folder: props.selected_folder,
+        others: props.others,
+        selected_other: props.selected_other,
         displays: props.displays,
     };
     let result = panes::show(

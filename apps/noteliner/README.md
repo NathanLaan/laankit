@@ -14,6 +14,7 @@ It is a pure-Rust desktop app built on [egui](https://github.com/emilk/egui) ove
 
 - Folders: the folders on disk are the tree. You can add, rename, move, and delete folders, and drag notes between them
 - Changes made by other programs (a file manager, a sync tool, Git used by hand) show up while the project is open
+- Other files: a file in a project folder that is not a note or a diagram, such as a PDF or a picture, has a row in the Files pane with its name on disk and an icon for its type. A double-click or Enter opens it in the system's default app, and its right-click menu has Open, Open in File System, and Copy Path. See Other files
 - Show in Files Panel: the button to the left of the file name in the editor toolbar (Ctrl+Alt+F, or the Command Palette) finds the open file in the Files pane. It shows the pane if it is hidden, opens the file's folders, scrolls to its row, and flashes the row. In a diagram, the button is there while the window is wide enough for the file name
 - Tabs: each file you open gets a tab above the document, with its own undo history, cursor, and scroll. Undo and Redo on the left toolbar act on the active tab, and are off when it has nothing to undo. Ctrl+W closes a tab, Ctrl+Shift+W reopens the tab you closed last with its history, and Ctrl+Tab and Ctrl+Shift+Tab switch tabs. The tabs come back when you reopen the project
 - Diagrams: BlockLiner's diagram editor inside a project. A diagram is a `.mmd` file beside your notes, with BlockLiner's tools in the toolbar above it and a Properties panel to its right. The panel's Text field changes the text on the selected shape. Shapes can be moved in front of or behind one another (Move to Front, Move Up, Move Down, Move to Back). Two or more selected shapes resize together: a dashed box with round handles is drawn around them all, and dragging a handle changes the size of every shape by the same amount. No shape moves. A shape's fill can be made see-through with Fill Opacity (100%, 75%, 50%, 25%, or 0%) in the Properties panel, the right-click menu, or the palette. It can be tagged, linked with `[[wikilinks]]`, moved to another folder, and exported as PNG, SVG, or Mermaid
@@ -45,7 +46,7 @@ A project is a folder, with everything under it:
 | `_attachments/` in any folder | The attachments of the notes in that folder (images, PDFs, and other files; 30 MB each). Not shown in the tree. |
 | `_templates/` at the top | Reusable note skeletons (plain `.md` files). Not shown in the tree. |
 | Any folder or file whose name starts with `.` or `_` | Skipped, with everything in it. This covers `.git`. |
-| Any other file (a PDF, an image) | Left alone and not shown |
+| Any other file (a PDF, an image) | Left alone. Listed in the Files pane, and not in `noteliner.json`. See Other files. |
 | A symbolic link to a folder | Not followed |
 
 Any folder opens. Opening writes `noteliner.json` and nothing else. A new project is an empty folder you open.
@@ -64,7 +65,7 @@ Settings live in the platform config folder (`~/.config/NoteLiner` on Linux).
 
 ## Folders
 
-- In every folder, its folders come first, in name order. Its notes and diagrams follow, sorted by Name A-Z, Name Z-A, Last Modified, or Created.
+- In every folder, its folders come first, in name order. Its notes, diagrams, and other files follow in one list, sorted by Name A-Z, Name Z-A, Last Modified, or Created.
 - New Item (Ctrl+N) makes a note, a presentation, a diagram, or a folder in one dialog. New Folder in the Files pane's header, in the right-click menu of a folder or of the empty part of the tree, and in the Command Palette opens it with Folder chosen. The dialog starts with the selected folder, or the folder of the selected note, or the top with nothing selected, and you can pick another. With Presentation chosen you also pick the slide theme, which starts as the NoteLiner theme you are using.
 - Drag a note or a folder onto a folder to move it, or onto the empty part of the tree to move it to the top. Move... in the right-click menu lists the folders.
 - Copy Path in the right-click menu of a note or a diagram copies the file's full path, with its name and extension, to the clipboard.
@@ -73,6 +74,26 @@ Settings live in the platform config folder (`~/.config/NoteLiner` on Linux).
 - Delete sends a note, a folder with everything in it, or an attachment to the system's trash. If the trash can't take it, NoteLiner asks before deleting it for good.
 
 A folder's name can't be empty, be `.` or `..`, start with `.` or `_`, or hold `/`, `\`, `<`, `>`, `:`, `"`, `|`, `?`, or `*`. Two folders in one place can't have the same name, ignoring case.
+
+## Other files
+
+A file in a project folder that is not a note or a diagram, such as a PDF, a PNG, an SVG, or a JPEG, has a row in the Files pane under its folder. NoteLiner lists these files and leaves them alone. They have no id, and nothing about them is written to `noteliner.json`.
+
+| Part | Behaviour |
+|---|---|
+| Which files | Every file that is not `.md`, `.mmd`, or `.mermaid`, with any extension or none. Not a file whose name starts with `.` or `_`, anything inside a folder whose name does, or `noteliner.json` at the top. |
+| The row | The file's name on disk with its extension, in the muted colour, and an icon for its type (picture, PDF, document, spreadsheet, CSV, archive, audio, video, code, or a plain file). |
+| Order | In one list with the folder's notes and diagrams, in the pane's sort. Last Modified and Created use the file's own times. |
+| Click | Selects the row. New items then go to its folder. No tab opens. |
+| Double-click, or Enter | Opens the file in the system's default app. |
+| Right-click | Open, Open in File System (the folder the file is in), and Copy Path. |
+| A tag filter | Hides other files, because they have no tags. |
+| Arrow keys, Ctrl+PgUp, Ctrl+PgDn | Step through notes and diagrams only. |
+| Delete (Ctrl+D) with one selected | Deletes nothing, and says so. Rename, move, and delete these files in your file manager. |
+| A file added or removed by another program | Its row appears or goes at the next check. |
+| Search, Backlinks, Tags, the Command Palette, tabs, the MCP tools | Notes and diagrams only. |
+
+Show other files in Settings, on the UI tab, turns the rows off and on. It is on by default, takes effect at once, and is saved as `filesShowOthers` in `ui-preferences.json`.
 
 ## Frontmatter
 
@@ -111,6 +132,7 @@ A file manager, a sync tool, or Git used by hand can add, move, and remove notes
 | Outside change | NoteLiner does |
 |---|---|
 | A note or folder added | It appears in the tree. A new note takes its name from its file name. |
+| Another file added or removed (a PDF, a picture) | Its row appears in the tree or leaves it. The index does not change. |
 | A note or folder removed | It leaves the tree, and its tab closes. A removed note with unsaved edits is written again. |
 | A note or diagram moved to another folder | It keeps its name, tags, and tab. Its attachments are moved after it if they were left behind. |
 | A note or diagram renamed | It keeps its tags and tab, and takes its name from the new file name. |

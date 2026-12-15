@@ -43,7 +43,7 @@ use blockliner_egui::EditAct;
 
 use crate::diagram::DiagramDoc;
 use crate::editor::{EditorAction, NoteEditor};
-use crate::model::{self, Entry, SortMode};
+use crate::model::{self, Entry, OtherFile, SortMode};
 use crate::overlays::settings::{SettingsAction, SettingsState};
 use crate::overlays::{
     self, ConflictAction, FormAction, MoveForm, MoveTarget, NewFileForm, Overlay,
@@ -55,7 +55,7 @@ use crate::views::diagram::{self as diagram_view, ToolbarAction as DiagramToolba
 use crate::views::panes::{GitView, PaneAction, PaneStates};
 use crate::views::preview::{DeckProps, Preview, PreviewAction};
 use crate::views::sidebar::{self, SidebarAction, SidebarProps};
-use crate::views::tree::{ContextAction, FolderAction, Item, TreeAction, TreeState};
+use crate::views::tree::{ContextAction, FolderAction, Item, OtherAction, TreeAction, TreeState};
 use crate::views::{self, LogLine, OpenAction, StatusProps};
 
 /// eframe storage keys (the Svelte build's `noteliner-theme` /
@@ -99,6 +99,12 @@ struct Project {
     /// The folder selected in the tree. It takes the highlight from the open
     /// note, and new files and folders go in it.
     selected_folder: Option<String>,
+    /// The files in the folders that are not notes or diagrams. The backend
+    /// lists them; nothing about them is in the index.
+    others: Vec<OtherFile>,
+    /// The one of them selected in the tree, by path. It takes the highlight
+    /// from the open note too, and new files go in its folder.
+    selected_other: Option<String>,
     layout: Layout,
     /// The layout as last saved, to notice changes.
     saved_layout: Layout,
@@ -139,13 +145,15 @@ impl Project {
     /// Where a new file or folder goes: the selected folder, or beside the
     /// selected note, or the top of the project with nothing selected.
     fn target_folder(&self) -> String {
-        match &self.selected_folder {
-            Some(folder) => folder.clone(),
-            None => self
-                .selected_entry()
-                .map(|e| e.folder.clone())
-                .unwrap_or_default(),
+        if let Some(folder) = &self.selected_folder {
+            return folder.clone();
         }
+        if let Some(other) = &self.selected_other {
+            return noteliner_core::tree::folder_of(other).to_string();
+        }
+        self.selected_entry()
+            .map(|e| e.folder.clone())
+            .unwrap_or_default()
     }
 
     /// Opens `folder` and the folders above it, so what is in it shows.
@@ -263,6 +271,9 @@ pub struct NoteLinerApp {
     seen: std::collections::HashMap<String, u64>,
     /// Text for the clipboard, copied at the start of the next frame.
     pending_copy: Option<String>,
+    /// What the tests would have handed to the system to open.
+    #[cfg(test)]
+    opened_in_system: Vec<PathBuf>,
     /// The time of the last frame, for edits made by tests.
     #[cfg(test)]
     test_time: f64,
@@ -345,6 +356,8 @@ impl NoteLinerApp {
             pending_conflicts: Default::default(),
             seen: Default::default(),
             pending_copy: None,
+            #[cfg(test)]
+            opened_in_system: Vec::new(),
             #[cfg(test)]
             test_time: 0.0,
             mcp_running: false,
@@ -697,6 +710,27 @@ impl NoteLinerApp {
         &self.hidden_tags
     }
 
+    /// The files that are not notes or diagrams, by path.
+    #[cfg(test)]
+    pub fn other_files(&self) -> Vec<String> {
+        self.project
+            .as_ref()
+            .map(|p| p.others.iter().map(|o| o.path.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The selected one of them.
+    #[cfg(test)]
+    pub fn selected_other(&self) -> Option<String> {
+        self.project.as_ref()?.selected_other.clone()
+    }
+
+    /// The files and folders handed to the system to open.
+    #[cfg(test)]
+    pub fn opened_in_system(&self) -> &[PathBuf] {
+        &self.opened_in_system
+    }
+
     /// The file whose row is flashing in the FILES pane.
     #[cfg(test)]
     pub fn files_flashing(&self) -> Option<String> {
@@ -792,11 +826,12 @@ impl NoteLinerApp {
                 folder,
                 index,
                 folders,
+                others,
                 truncated,
             } => {
                 // The last project's repository is not this one's.
                 self.panes.files_info.git = GitView::Hidden;
-                self.project_opened(ctx, folder, index, folders, truncated);
+                self.project_opened(ctx, folder, index, folders, others, truncated);
                 if self.panes.files_info.open {
                     self.read_git();
                 }
@@ -967,7 +1002,11 @@ impl NoteLinerApp {
                     });
                 }
             }
-            Event::Tree { index, folders } => self.tree_changed(index, folders),
+            Event::Tree {
+                index,
+                folders,
+                others,
+            } => self.tree_changed(index, folders, others),
             Event::FolderCreated(path) => {
                 if let Some(p) = &mut self.project {
                     p.reveal_folder(noteliner_core::tree::folder_of(&path));
@@ -1202,6 +1241,7 @@ impl NoteLinerApp {
         folder: PathBuf,
         mut index: Value,
         folders: Vec<String>,
+        others: Vec<OtherFile>,
         truncated: bool,
     ) {
         self.opening = false;
@@ -1231,6 +1271,8 @@ impl NoteLinerApp {
             open_folders,
             selected: None,
             selected_folder: None,
+            others,
+            selected_other: None,
             saved_layout: layout.clone(),
             layout,
             pending_index_saves: 0,
@@ -1286,7 +1328,7 @@ impl NoteLinerApp {
     /// renamed, moved or deleted, a note was moved, another program changed
     /// the folder, or an AI assistant wrote to the project. Open notes
     /// follow their files; a tab whose file is gone closes.
-    fn tree_changed(&mut self, mut index: Value, folders: Vec<String>) {
+    fn tree_changed(&mut self, mut index: Value, folders: Vec<String>, others: Vec<OtherFile>) {
         let Some(p) = &mut self.project else { return };
         model::normalize_index(&mut index);
         // Tag changes on their way to the backend are newer than its tags.
@@ -1313,6 +1355,13 @@ impl NoteLinerApp {
             .is_some_and(|f| !known.contains(f))
         {
             p.selected_folder = None;
+        }
+        p.others = others;
+        if p.selected_other
+            .as_ref()
+            .is_some_and(|path| !p.others.iter().any(|o| o.path == *path))
+        {
+            p.selected_other = None;
         }
         // Open tabs follow a renamed or moved file.
         let mut gone = Vec::new();
@@ -1791,6 +1840,7 @@ impl NoteLinerApp {
         p.selected = Some(id.clone());
         // The open note has the tree's highlight again.
         p.selected_folder = None;
+        p.selected_other = None;
         self.link_key = None;
         match self.tabs.take(&id) {
             Some(Stashed::Note(note)) => {
@@ -2720,13 +2770,22 @@ impl NoteLinerApp {
                 }
             }
             Act::DeleteFile => {
-                // A selected folder is what Delete deletes.
+                // A selected folder is what Delete deletes. A selected other
+                // file is not NoteLiner's to delete, and the open note behind
+                // it is not what Delete was aimed at.
                 let folder = self
                     .project
                     .as_ref()
                     .and_then(|p| p.selected_folder.clone());
+                let other = self
+                    .project
+                    .as_ref()
+                    .is_some_and(|p| p.selected_other.is_some());
                 if let Some(path) = folder {
                     self.folder_action(FolderAction::Delete, path);
+                } else if other {
+                    self.toasts
+                        .info("NoteLiner deletes notes, diagrams, and folders only.");
                 } else if let Some(e) = self.project.as_ref().and_then(Project::selected_entry) {
                     self.overlay = Some(Overlay::DeleteFile {
                         id: e.id.clone(),
@@ -2928,10 +2987,43 @@ impl NoteLinerApp {
         let (id, folder) = (entry.id.clone(), entry.folder.clone());
         p.layout.show_sidebar = true;
         p.reveal_folder(&folder);
-        // A selected folder has the highlight: give it back to the file.
+        // A selected folder or other file has the highlight: give it back to
+        // the file.
         p.selected_folder = None;
+        p.selected_other = None;
         self.tree.show_file(&id, ctx.input(|i| i.time));
         ctx.request_repaint();
+    }
+
+    /// The menu of a file that is not a note or a diagram, a double-click on
+    /// it, or Enter. `path` is from the project folder.
+    fn other_action(&mut self, action: OtherAction, path: &str) {
+        let Some(p) = &self.project else { return };
+        // The path in the system's own form: the walk keeps `/`.
+        let mut full = p.folder.clone();
+        full.extend(path.split('/'));
+        match action {
+            OtherAction::Open => self.open_in_system(full, "file"),
+            OtherAction::OpenInFileSystem => {
+                let folder = full.parent().map(PathBuf::from).unwrap_or(full);
+                self.open_in_system(folder, "folder");
+            }
+            OtherAction::CopyPath => self.pending_copy = Some(full.display().to_string()),
+        }
+    }
+
+    /// Hands a file or a folder to the system, which opens it in its default
+    /// app or its file manager. The tests record the path and open nothing.
+    fn open_in_system(&mut self, path: PathBuf, what: &str) {
+        #[cfg(test)]
+        {
+            let _ = what;
+            self.opened_in_system.push(path);
+        }
+        #[cfg(not(test))]
+        if let Err(e) = open::that_detached(&path) {
+            self.toasts.error(format!("Couldn't open the {what}: {e}"));
+        }
     }
 
     fn toggle(&mut self, f: impl FnOnce(&mut Layout)) {
@@ -3694,6 +3786,15 @@ impl NoteLinerApp {
                         hidden_tags: &self.hidden_tags,
                         selected: p.selected.as_deref(),
                         selected_folder: p.selected_folder.as_deref(),
+                        others: if self.prefs.files_show_others {
+                            &p.others
+                        } else {
+                            &[]
+                        },
+                        selected_other: p
+                            .selected_other
+                            .as_deref()
+                            .filter(|_| self.prefs.files_show_others),
                         text: self.editor.text(),
                         cursor_line: caret_line,
                         is_deck,
@@ -3992,14 +4093,23 @@ impl NoteLinerApp {
                     // a selected folder.
                     if let Some(p) = &mut self.project {
                         p.selected_folder = None;
+                        p.selected_other = None;
                     }
                     self.select(id);
                 }
                 TreeAction::SelectFolder(path) => {
                     if let Some(p) = &mut self.project {
                         p.selected_folder = Some(path);
+                        p.selected_other = None;
                     }
                 }
+                TreeAction::SelectOther(path) => {
+                    if let Some(p) = &mut self.project {
+                        p.selected_folder = None;
+                        p.selected_other = Some(path);
+                    }
+                }
+                TreeAction::Other(action, path) => self.other_action(action, &path),
                 TreeAction::ToggleFolder(path) => {
                     if let Some(p) = &mut self.project {
                         if !p.open_folders.remove(&path) {
@@ -4597,6 +4707,12 @@ impl NoteLinerApp {
                             self.backend.set_prefs(patch);
                             self.prefs = self.backend.paths().prefs();
                             self.diagram.set_prefs(&self.prefs);
+                            // A row that is no longer listed is not selected.
+                            if !self.prefs.files_show_others {
+                                if let Some(p) = &mut self.project {
+                                    p.selected_other = None;
+                                }
+                            }
                         }
                         SettingsAction::RefreshMcp => self.backend.mcp_status(),
                         SettingsAction::OpenProjectFolder => {

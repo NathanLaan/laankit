@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 pub use noteliner_core::project::FileKind;
 use noteliner_core::tree;
+pub use noteliner_core::tree::OtherFile;
 
 /// `UNTAGGED_KEY`: the tag-filter row for files without tags. A leading
 /// space can't appear in a real tag.
@@ -269,14 +270,52 @@ pub enum Node<'a> {
     /// A folder, by path.
     Folder(&'a str),
     File(&'a Entry),
+    /// A file that is not a note or a diagram, such as a PDF.
+    Other(&'a OtherFile),
+}
+
+/// Sorts the notes, diagrams and other files of one folder as one list. A
+/// note sorts by its name, an other file by its name on disk.
+fn sort_files(kids: &mut [Node<'_>], mode: SortMode) {
+    fn name<'a>(n: &Node<'a>) -> &'a str {
+        match n {
+            Node::File(e) => &e.name,
+            Node::Other(o) => o.name(),
+            Node::Folder(path) => folder_name(path),
+        }
+    }
+    fn times<'a>(n: &Node<'a>) -> (&'a str, &'a str) {
+        match n {
+            Node::File(e) => (&e.modified_at, &e.created_at),
+            Node::Other(o) => (&o.modified_at, &o.created_at),
+            Node::Folder(_) => ("", ""),
+        }
+    }
+    let by_name = |a: &Node<'_>, b: &Node<'_>| natural_cmp(name(a), name(b));
+    match mode {
+        SortMode::NameAsc => kids.sort_by(by_name),
+        SortMode::NameDesc => kids.sort_by(|a, b| by_name(b, a)),
+        SortMode::ModifiedDesc => kids.sort_by(|a, b| {
+            timestamp(times(b).0)
+                .cmp(&timestamp(times(a).0))
+                .then_with(|| by_name(a, b))
+        }),
+        SortMode::CreatedDesc => kids.sort_by(|a, b| {
+            timestamp(times(b).1)
+                .cmp(&timestamp(times(a).1))
+                .then_with(|| by_name(a, b))
+        }),
+    }
 }
 
 /// The tree in display order, with each row's depth: in every folder, its
-/// folders first, then its notes and diagrams. The rows inside a folder
-/// that isn't in `open` are left out; `None` leaves none out.
+/// folders first, then its notes, diagrams and `others` in one sorted list.
+/// The rows inside a folder that isn't in `open` are left out; `None` leaves
+/// none out. Other files have no tags, so a tag filter hides them all.
 pub fn rows<'a>(
     entries: &'a [Entry],
     folders: &'a [String],
+    others: &'a [OtherFile],
     mode: SortMode,
     hidden: &HashSet<String>,
     open: Option<&HashSet<String>>,
@@ -285,6 +324,7 @@ pub fn rows<'a>(
     fn walk<'a>(
         entries: &'a [Entry],
         folders: &'a [String],
+        others: &'a [OtherFile],
         parent: &str,
         depth: usize,
         mode: SortMode,
@@ -298,15 +338,37 @@ pub fn rows<'a>(
             }
             out.push((Node::Folder(folder), depth));
             if open.is_none_or(|o| o.contains(folder)) {
-                walk(entries, folders, folder, depth + 1, mode, hidden, open, out);
+                walk(
+                    entries,
+                    folders,
+                    others,
+                    folder,
+                    depth + 1,
+                    mode,
+                    hidden,
+                    open,
+                    out,
+                );
             }
         }
-        for e in children(entries, parent, mode, hidden) {
-            out.push((Node::File(e), depth));
+        let mut kids: Vec<Node<'a>> = children(entries, parent, mode, hidden)
+            .into_iter()
+            .map(Node::File)
+            .collect();
+        if hidden.is_empty() {
+            let here = others.iter().filter(|o| o.folder() == parent);
+            let before = kids.len();
+            kids.extend(here.map(Node::Other));
+            if kids.len() > before {
+                sort_files(&mut kids, mode);
+            }
         }
+        out.extend(kids.into_iter().map(|n| (n, depth)));
     }
     let mut out = Vec::new();
-    walk(entries, folders, "", 0, mode, hidden, open, &mut out);
+    walk(
+        entries, folders, others, "", 0, mode, hidden, open, &mut out,
+    );
     // A note whose folder the walk didn't list (a folder made a moment ago)
     // still shows, at the top.
     for e in entries {
@@ -324,11 +386,11 @@ pub fn flat_list<'a>(
     mode: SortMode,
     hidden: &HashSet<String>,
 ) -> Vec<&'a Entry> {
-    rows(entries, folders, mode, hidden, None)
+    rows(entries, folders, &[], mode, hidden, None)
         .into_iter()
         .filter_map(|(node, _)| match node {
             Node::File(e) => Some(e),
-            Node::Folder(_) => None,
+            Node::Folder(_) | Node::Other(_) => None,
         })
         .collect()
 }
@@ -551,8 +613,100 @@ mod tests {
             .map(|(n, d)| match n {
                 Node::Folder(f) => format!("{d}:{f}/"),
                 Node::File(e) => format!("{d}:{}", e.id),
+                Node::Other(o) => format!("{d}:{}", o.name()),
             })
             .collect()
+    }
+
+    fn other(path: &str, day: u32) -> OtherFile {
+        OtherFile {
+            path: path.to_string(),
+            size: 1,
+            created_at: format!("2026-02-{:02}T00:00:00.000Z", 30 - day),
+            modified_at: format!("2026-01-{day:02}T00:00:00.000Z"),
+        }
+    }
+
+    #[test]
+    fn other_files_sort_with_the_notes_of_their_folder() {
+        let (list, folders) = (entries(&index()), folders());
+        let others = [
+            other("Archive/scan.pdf", 1),
+            other("Work/item5.png", 2),
+            other("aardvark.PDF", 5),
+            other("middle", 20),
+        ];
+        let none = HashSet::new();
+        let all = rows(&list, &folders, &others, SortMode::NameAsc, &none, None);
+        assert_eq!(
+            labels(&all),
+            [
+                "0:Archive/",
+                // A folder with only other files shows them.
+                "1:scan.pdf",
+                "0:Work/",
+                "1:Work/Meetings/",
+                "2:e",
+                // Among the notes, by name: item2, item5.png, item10.
+                "1:d",
+                "1:item5.png",
+                "1:c",
+                "0:work2/",
+                // Without regard to case, after the folders.
+                "0:aardvark.PDF",
+                "0:a",
+                "0:b",
+                "0:middle",
+            ]
+        );
+        let last = |mode| labels(&rows(&list, &folders, &others, mode, &none, None))[9..].to_vec();
+        assert_eq!(
+            last(SortMode::NameDesc),
+            ["0:middle", "0:b", "0:a", "0:aardvark.PDF"]
+        );
+        // By each file's own times: the 20th, the 9th, the 5th, the 3rd.
+        assert_eq!(
+            last(SortMode::ModifiedDesc),
+            ["0:middle", "0:b", "0:aardvark.PDF", "0:a"]
+        );
+        // The notes here have no created time, so they come last.
+        assert_eq!(
+            last(SortMode::CreatedDesc),
+            ["0:aardvark.PDF", "0:middle", "0:a", "0:b"]
+        );
+
+        // A closed folder hides its other files as it hides its notes.
+        let open = HashSet::new();
+        let shut = rows(
+            &list,
+            &folders,
+            &others,
+            SortMode::NameAsc,
+            &none,
+            Some(&open),
+        );
+        assert_eq!(
+            labels(&shut),
+            [
+                "0:Archive/",
+                "0:Work/",
+                "0:work2/",
+                "0:aardvark.PDF",
+                "0:a",
+                "0:b",
+                "0:middle"
+            ]
+        );
+
+        // They have no tags: a tag filter hides them all.
+        let mut hidden = HashSet::new();
+        hidden.insert("y".to_string());
+        let shown = rows(&list, &folders, &others, SortMode::NameAsc, &hidden, None);
+        assert!(shown.iter().all(|(n, _)| !matches!(n, Node::Other(_))));
+
+        // Previous File and Next File step through notes and diagrams only.
+        let flat = flat_list(&list, &folders, SortMode::NameAsc, &none);
+        assert_eq!(flat.len(), 5);
     }
 
     #[test]
@@ -588,7 +742,7 @@ mod tests {
     fn folders_come_first_in_every_sort() {
         let (list, folders) = (entries(&index()), folders());
         let none = HashSet::new();
-        let all = rows(&list, &folders, SortMode::NameAsc, &none, None);
+        let all = rows(&list, &folders, &[], SortMode::NameAsc, &none, None);
         assert_eq!(
             labels(&all),
             [
@@ -604,9 +758,9 @@ mod tests {
             ]
         );
         // The sort changes the notes, not the folders.
-        let by_date = rows(&list, &folders, SortMode::ModifiedDesc, &none, None);
+        let by_date = rows(&list, &folders, &[], SortMode::ModifiedDesc, &none, None);
         assert_eq!(labels(&by_date)[6..], ["0:work2/", "0:b", "0:a"]);
-        let z_a = rows(&list, &folders, SortMode::NameDesc, &none, None);
+        let z_a = rows(&list, &folders, &[], SortMode::NameDesc, &none, None);
         assert_eq!(labels(&z_a)[..2], ["0:Archive/", "0:Work/"]);
         assert_eq!(labels(&z_a)[3..6], ["2:e", "1:c", "1:d"]);
         // A saved User Order reads as Name A-Z.
@@ -620,13 +774,13 @@ mod tests {
         let (list, folders) = (entries(&index()), folders());
         let none = HashSet::new();
         let mut open: HashSet<String> = HashSet::new();
-        let shut = rows(&list, &folders, SortMode::NameAsc, &none, Some(&open));
+        let shut = rows(&list, &folders, &[], SortMode::NameAsc, &none, Some(&open));
         assert_eq!(
             labels(&shut),
             ["0:Archive/", "0:Work/", "0:work2/", "0:a", "0:b"]
         );
         open.insert("Work".into());
-        let one = rows(&list, &folders, SortMode::NameAsc, &none, Some(&open));
+        let one = rows(&list, &folders, &[], SortMode::NameAsc, &none, Some(&open));
         assert_eq!(
             labels(&one),
             [
@@ -655,7 +809,7 @@ mod tests {
         hidden.insert(UNTAGGED_KEY.to_string());
         hidden.insert("y".to_string());
         // Only notes tagged x are left: a at the top, e in Work/Meetings.
-        let shown = rows(&list, &folders, SortMode::NameAsc, &hidden, None);
+        let shown = rows(&list, &folders, &[], SortMode::NameAsc, &hidden, None);
         assert_eq!(
             labels(&shown),
             ["0:Work/", "1:Work/Meetings/", "2:e", "0:a"]
