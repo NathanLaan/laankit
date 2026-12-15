@@ -697,6 +697,12 @@ impl NoteLinerApp {
         &self.hidden_tags
     }
 
+    /// The file whose row is flashing in the FILES pane.
+    #[cfg(test)]
+    pub fn files_flashing(&self) -> Option<String> {
+        self.tree.flashing().map(str::to_string)
+    }
+
     #[cfg(test)]
     pub fn hide_tag_for_test(&mut self, tag: &str) {
         self.hidden_tags.insert(tag.to_string());
@@ -2833,6 +2839,7 @@ impl NoteLinerApp {
             }
             Act::TogglePreview => self.toggle(|l| l.show_preview = !l.show_preview),
             Act::ToggleSidebar => self.toggle(|l| l.show_sidebar = !l.show_sidebar),
+            Act::ShowInFiles => self.show_in_files(ctx),
             Act::ToggleToolbar => self.toggle(|l| l.show_toolbar = !l.show_toolbar),
             Act::ToggleOutline => self.toggle(|l| l.show_outline = !l.show_outline),
             Act::ToggleTags => self.toggle(|l| l.show_tags = !l.show_tags),
@@ -2904,6 +2911,29 @@ impl NoteLinerApp {
 
     /// Changes the project's layout (layout toggles need an open project;
     /// the Svelte layout object is per project too).
+    /// Shows the open file's row in the FILES pane: the pane itself if it is
+    /// hidden, the folders the file is in, and the row, which flashes. A file
+    /// the tag filter hides has no row to show.
+    fn show_in_files(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.project else {
+            return;
+        };
+        let Some(entry) = p.selected_entry() else {
+            return;
+        };
+        if !model::passes_tag_filter(entry, &self.hidden_tags) {
+            self.toasts.info("This file is hidden by the tag filter.");
+            return;
+        }
+        let (id, folder) = (entry.id.clone(), entry.folder.clone());
+        p.layout.show_sidebar = true;
+        p.reveal_folder(&folder);
+        // A selected folder has the highlight: give it back to the file.
+        p.selected_folder = None;
+        self.tree.show_file(&id, ctx.input(|i| i.time));
+        ctx.request_repaint();
+    }
+
     fn toggle(&mut self, f: impl FnOnce(&mut Layout)) {
         if let Some(p) = &mut self.project {
             f(&mut p.layout);
@@ -3863,6 +3893,7 @@ impl NoteLinerApp {
                 DiagramToolbarAction::ToggleDimensions => self.apply(&ctx, Act::ToggleDimensions),
                 DiagramToolbarAction::ToggleProperties => self.apply(&ctx, Act::ToggleProperties),
                 DiagramToolbarAction::Export => self.apply(&ctx, Act::ExportDiagram),
+                DiagramToolbarAction::ShowInFiles => self.apply(&ctx, Act::ShowInFiles),
             }
         }
         if let Some(act) = diagram_menu {
@@ -3912,6 +3943,7 @@ impl NoteLinerApp {
             match a {
                 EditorAction::Save(req) => self.save_checked(req),
                 EditorAction::TogglePreview => self.apply(&ctx, Act::TogglePreview),
+                EditorAction::ShowInFiles => self.apply(&ctx, Act::ShowInFiles),
                 EditorAction::Export(kind) => self.export(kind, None),
                 EditorAction::PasteImage { file_id, image } => self.paste_image(file_id, &image),
                 EditorAction::AttachFiles { file_id, paths } => {

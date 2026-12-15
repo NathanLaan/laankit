@@ -20,6 +20,9 @@ pub struct ToolbarProps<'a> {
     /// The open note's name; `None` shows "No file selected".
     pub file_name: Option<&'a str>,
     pub show_preview: bool,
+    /// Draw the "Show in Files Panel" button before the file name. The host
+    /// has a list of files to show it in.
+    pub show_in_files: bool,
 }
 
 /// A toolbar button for the host.
@@ -27,7 +30,13 @@ pub struct ToolbarProps<'a> {
 pub enum ToolbarAction {
     /// Ctrl+P.
     TogglePreview,
+    /// Find the open file in the host's list of files.
+    ShowInFiles,
 }
+
+/// The hover text of the button that finds the open file in the list of
+/// files, with its shortcut.
+pub const SHOW_IN_FILES: &str = "Show in Files Panel (Ctrl+Alt+F)";
 
 /// Draws the toolbar across the available width.
 pub fn show(ui: &mut Ui, state: &mut EditorState, props: &ToolbarProps<'_>) -> Vec<ToolbarAction> {
@@ -45,6 +54,12 @@ pub fn show(ui: &mut Ui, state: &mut EditorState, props: &ToolbarProps<'_>) -> V
                 Some(name) => (name, false),
                 None => ("No file selected", true),
             };
+            if props.show_in_files
+                && props.file_name.is_some()
+                && button(ui, icons::LOCATION_DOT, SHOW_IN_FILES, false)
+            {
+                out.push(ToolbarAction::ShowInFiles);
+            }
             let label = RichText::new(text)
                 .size(11.0)
                 .extra_letter_spacing(0.5)

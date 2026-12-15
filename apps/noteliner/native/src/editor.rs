@@ -89,6 +89,8 @@ pub struct SaveRequest {
 pub enum EditorAction {
     Save(SaveRequest),
     TogglePreview,
+    /// The toolbar's button: find the open note in the FILES pane.
+    ShowInFiles,
     /// Right-click → Save to HTML / PDF / Markdown.
     Export(ExportKind),
     /// An image was pasted: save it as an attachment of `file_id`, then
@@ -737,6 +739,7 @@ impl NoteEditor {
         let props = ToolbarProps {
             file_name: self.id.as_ref().map(|_| self.name.as_str()),
             show_preview: preview_on,
+            show_in_files: true,
         };
         // The toolbar centers its row in the height it's given: a top panel.
         let state = &mut self.state;
@@ -747,6 +750,7 @@ impl NoteEditor {
         for a in actions {
             out.push(match a {
                 ToolbarAction::TogglePreview => EditorAction::TogglePreview,
+                ToolbarAction::ShowInFiles => EditorAction::ShowInFiles,
             });
         }
         let now = ui.input(|i| i.time);

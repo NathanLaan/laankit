@@ -37,10 +37,12 @@ impl eframe::App for App {
                 let props = ToolbarProps {
                     file_name: Some(&self.name),
                     show_preview: self.show_preview,
+                    show_in_files: false,
                 };
                 for action in toolbar::show(ui, &mut self.state, &props) {
                     match action {
                         toolbar::ToolbarAction::TogglePreview => self.show_preview ^= true,
+                        toolbar::ToolbarAction::ShowInFiles => {}
                     }
                 }
             });

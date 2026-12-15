@@ -108,6 +108,26 @@ pub struct TreeState {
     dragging: Option<Item>,
     /// The tree was clicked last, so arrow keys move the selection.
     active: bool,
+    /// The note to scroll to when its row is next drawn.
+    reveal: Option<String>,
+    /// The note whose row is flashing, and when the flash began.
+    flash: Option<(String, f64)>,
+}
+
+/// How long a row flashes for, in seconds: [`FLASH_PULSES`] fades.
+pub const FLASH_SECS: f64 = 1.8;
+const FLASH_PULSES: f64 = 4.0;
+/// The accent's strength at the start of each fade.
+const FLASH_STRENGTH: f32 = 0.35;
+
+/// How strong the flash is `t` seconds after it began, from 1 down to 0: it
+/// starts full and fades out, once per pulse.
+pub fn flash_strength(t: f64) -> f32 {
+    if !(0.0..FLASH_SECS).contains(&t) {
+        return 0.0;
+    }
+    let pulse = FLASH_SECS / FLASH_PULSES;
+    (1.0 - (t % pulse) / pulse) as f32
 }
 
 impl TreeState {
@@ -118,6 +138,18 @@ impl TreeState {
             Some(Item::File(id)) => Some(id),
             _ => None,
         }
+    }
+
+    /// Scrolls to the note's row when it is next drawn, and flashes it.
+    pub fn show_file(&mut self, id: &str, now: f64) {
+        self.reveal = Some(id.to_string());
+        self.flash = Some((id.to_string(), now));
+    }
+
+    /// The note whose row is flashing.
+    #[cfg(test)]
+    pub fn flashing(&self) -> Option<&str> {
+        self.flash.as_ref().map(|(id, _)| id.as_str())
     }
 
     /// Starts renaming a note in place.
@@ -182,6 +214,18 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
     // takes no drop.
     let mut drop_target: Option<(String, Rect)> = None;
     let mut over_row = false;
+    // The flash is for the open file: it ends when another is opened, and
+    // when its time is up.
+    let now = ui.input(|i| i.time);
+    let mut flash = None;
+    match &state.flash {
+        Some((id, began)) if props.selected == Some(id.as_str()) && now - began < FLASH_SECS => {
+            flash = Some((id.clone(), flash_strength(now - began)));
+            ui.ctx().request_repaint();
+        }
+        Some(_) => state.flash = None,
+        None => {}
+    }
 
     let area = egui::ScrollArea::vertical()
         .id_salt("noteliner-file-tree")
@@ -284,6 +328,18 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
                             &state.editing,
                             Some((Item::File(id), _)) if *id == entry.id
                         );
+                        if state.reveal.as_deref() == Some(entry.id.as_str()) {
+                            state.reveal = None;
+                            // A row already in view stays where it is.
+                            let view = ui.clip_rect();
+                            if rect.top() < view.top() || rect.bottom() > view.bottom() {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                            }
+                        }
+                        let flash = flash
+                            .as_ref()
+                            .filter(|(id, _)| *id == entry.id)
+                            .map_or(0.0, |(_, strength)| *strength);
                         paint_row(
                             ui,
                             &p,
@@ -293,6 +349,7 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
                             is_selected,
                             resp.hovered(),
                             None,
+                            flash,
                         );
                         if editing {
                             rename_field(ui, state, rect, indent, &mut out);
@@ -327,6 +384,8 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
             });
             bg.context_menu(|ui| folder_menu(ui, None, &mut out, state));
         });
+    // No row for the file this frame: there is nothing to scroll to.
+    state.reveal = None;
 
     // The drop indicator, then the drop itself on release.
     if let Some(dragged) = state.dragging.clone() {
@@ -476,6 +535,7 @@ fn paint_row(
     selected: bool,
     hovered: bool,
     open: Option<bool>,
+    flash: f32,
 ) {
     let painter = ui.painter();
     if selected {
@@ -496,6 +556,14 @@ fn paint_row(
             laankit_egui::theme::shape(ui.ctx()).item_rect(rect),
             laankit_egui::theme::shape(ui.ctx()).item(),
             p.bg_item_hover,
+        );
+    }
+    // Show in Files Panel: the accent over the row, under its name.
+    if flash > 0.0 {
+        painter.rect_filled(
+            laankit_egui::theme::shape(ui.ctx()).item_rect(rect),
+            laankit_egui::theme::shape(ui.ctx()).item(),
+            p.accent.gamma_multiply(FLASH_STRENGTH * flash),
         );
     }
     let cy = rect.center().y;
@@ -825,6 +893,22 @@ mod tests {
             selected_folder: None,
             displays: &[],
         }
+    }
+
+    #[test]
+    fn a_flash_fades_four_times_and_ends() {
+        assert_eq!(flash_strength(0.0), 1.0);
+        assert!((flash_strength(0.225) - 0.5).abs() < 0.01);
+        assert!(flash_strength(0.44) < 0.05);
+        // The second fade starts full again.
+        assert!(flash_strength(0.45) > 0.99);
+        assert!(flash_strength(0.89) < 0.05);
+        assert!(flash_strength(0.9) > 0.99);
+        assert!(flash_strength(1.35) > 0.99);
+        assert!(flash_strength(1.79) < 0.05);
+        assert_eq!(flash_strength(FLASH_SECS), 0.0);
+        assert_eq!(flash_strength(5.0), 0.0);
+        assert_eq!(flash_strength(-1.0), 0.0);
     }
 
     #[test]

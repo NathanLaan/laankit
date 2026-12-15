@@ -51,6 +51,8 @@ pub enum ToolbarAction {
     ToggleDimensions,
     ToggleProperties,
     Export,
+    /// Find the open diagram in the FILES pane.
+    ShowInFiles,
 }
 
 /// Draws the toolbar across the available width. The tools scroll sideways
@@ -69,7 +71,18 @@ pub fn toolbar(ui: &mut Ui, props: &ToolbarProps<'_>) -> Vec<ToolbarAction> {
             let right = 3.0 * BUTTON + 2.0 * 4.0 + 12.0 + ZOOM_WIDTH + 9.0 + 2.0 * 4.0;
             // The name gives way first when the window is narrow: the tab
             // above shows it too.
-            if ui.available_width() >= NAME_WIDTH + 17.0 + BUTTONS_WIDTH + right {
+            // The Show in Files Panel button goes with it: the tools need
+            // the room more, and the command and its shortcut remain.
+            if ui.available_width() >= BUTTON + 8.0 + NAME_WIDTH + 17.0 + BUTTONS_WIDTH + right {
+                if button(
+                    ui,
+                    icons::LOCATION_DOT,
+                    laankit_editor::toolbar::SHOW_IN_FILES,
+                    false,
+                    true,
+                ) {
+                    out.push(ToolbarAction::ShowInFiles);
+                }
                 let label = RichText::new(props.file_name)
                     .size(11.0)
                     .extra_letter_spacing(0.5)

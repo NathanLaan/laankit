@@ -37,6 +37,8 @@ mod ui_tests_panes;
 #[cfg(test)]
 mod ui_tests_present;
 #[cfg(test)]
+mod ui_tests_show_in_files;
+#[cfg(test)]
 mod ui_tests_tabs;
 
 use config::Paths;
