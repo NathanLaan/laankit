@@ -18,7 +18,7 @@ use laankit_egui::icons;
 use laankit_egui::theme::{self, Palette};
 
 use crate::backend::ExportKind;
-use crate::model::{self, Entry, Node, SortMode};
+use crate::model::{self, Entry, Node, OtherFile, SortMode};
 
 /// `.file-item`: 4 px padding around a 13 px line.
 pub const ROW_HEIGHT: f32 = 26.0;
@@ -47,6 +47,17 @@ pub enum ContextAction {
     Move,
     ClearTags,
     Delete,
+}
+
+/// The right-click menu of a file that is not a note or a diagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherAction {
+    /// In the system's default app for the file's type.
+    Open,
+    /// The folder the file is in, in the system's file manager.
+    OpenInFileSystem,
+    /// The file's full path, to the clipboard.
+    CopyPath,
 }
 
 /// A folder's right-click menu. The New actions are also on the menu of the
@@ -93,6 +104,11 @@ pub enum TreeAction {
         into: String,
     },
     Context(ContextAction, String),
+    /// A file that is not a note or a diagram was clicked, by its path: it
+    /// is the selection, and where new files go is its folder.
+    SelectOther(String),
+    /// Its menu, a double-click, or Enter, with its path.
+    Other(OtherAction, String),
     /// A folder's menu, with its path; empty for the project folder.
     FolderContext(FolderAction, String),
     /// Arrow keys: the previous or next note in display order.
@@ -108,6 +124,26 @@ pub struct TreeState {
     dragging: Option<Item>,
     /// The tree was clicked last, so arrow keys move the selection.
     active: bool,
+    /// The note to scroll to when its row is next drawn.
+    reveal: Option<String>,
+    /// The note whose row is flashing, and when the flash began.
+    flash: Option<(String, f64)>,
+}
+
+/// How long a row flashes for, in seconds: [`FLASH_PULSES`] fades.
+pub const FLASH_SECS: f64 = 1.8;
+const FLASH_PULSES: f64 = 4.0;
+/// The accent's strength at the start of each fade.
+const FLASH_STRENGTH: f32 = 0.35;
+
+/// How strong the flash is `t` seconds after it began, from 1 down to 0: it
+/// starts full and fades out, once per pulse.
+pub fn flash_strength(t: f64) -> f32 {
+    if !(0.0..FLASH_SECS).contains(&t) {
+        return 0.0;
+    }
+    let pulse = FLASH_SECS / FLASH_PULSES;
+    (1.0 - (t % pulse) / pulse) as f32
 }
 
 impl TreeState {
@@ -118,6 +154,18 @@ impl TreeState {
             Some(Item::File(id)) => Some(id),
             _ => None,
         }
+    }
+
+    /// Scrolls to the note's row when it is next drawn, and flashes it.
+    pub fn show_file(&mut self, id: &str, now: f64) {
+        self.reveal = Some(id.to_string());
+        self.flash = Some((id.to_string(), now));
+    }
+
+    /// The note whose row is flashing.
+    #[cfg(test)]
+    pub fn flashing(&self) -> Option<&str> {
+        self.flash.as_ref().map(|(id, _)| id.as_str())
     }
 
     /// Starts renaming a note in place.
@@ -149,6 +197,11 @@ pub struct TreeProps<'a> {
     pub selected: Option<&'a str>,
     /// The selected folder, which takes the highlight from the open note.
     pub selected_folder: Option<&'a str>,
+    /// The files that are not notes or diagrams; empty with Show other
+    /// files off.
+    pub others: &'a [OtherFile],
+    /// The selected one of them, by path. It takes the highlight too.
+    pub selected_other: Option<&'a str>,
     /// The connected displays, for a presentation's Present On items
     /// (offered with two or more).
     pub displays: &'a [noteliner_slides::Display],
@@ -172,6 +225,7 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
     let rows = model::rows(
         props.entries,
         props.folders,
+        props.others,
         props.sort,
         props.hidden,
         Some(props.open),
@@ -182,6 +236,18 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
     // takes no drop.
     let mut drop_target: Option<(String, Rect)> = None;
     let mut over_row = false;
+    // The flash is for the open file: it ends when another is opened, and
+    // when its time is up.
+    let now = ui.input(|i| i.time);
+    let mut flash = None;
+    match &state.flash {
+        Some((id, began)) if props.selected == Some(id.as_str()) && now - began < FLASH_SECS => {
+            flash = Some((id.clone(), flash_strength(now - began)));
+            ui.ctx().request_repaint();
+        }
+        Some(_) => state.flash = None,
+        None => {}
+    }
 
     let area = egui::ScrollArea::vertical()
         .id_salt("noteliner-file-tree")
@@ -271,6 +337,7 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
                     }
                     Node::File(entry) => {
                         let is_selected = props.selected_folder.is_none()
+                            && props.selected_other.is_none()
                             && props.selected == Some(entry.id.as_str());
                         resp.widget_info(|| {
                             egui::WidgetInfo::selected(
@@ -284,6 +351,18 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
                             &state.editing,
                             Some((Item::File(id), _)) if *id == entry.id
                         );
+                        if state.reveal.as_deref() == Some(entry.id.as_str()) {
+                            state.reveal = None;
+                            // A row already in view stays where it is.
+                            let view = ui.clip_rect();
+                            if rect.top() < view.top() || rect.bottom() > view.bottom() {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                            }
+                        }
+                        let flash = flash
+                            .as_ref()
+                            .filter(|(id, _)| *id == entry.id)
+                            .map_or(0.0, |(_, strength)| *strength);
                         paint_row(
                             ui,
                             &p,
@@ -293,6 +372,7 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
                             is_selected,
                             resp.hovered(),
                             None,
+                            flash,
                         );
                         if editing {
                             rename_field(ui, state, rect, indent, &mut out);
@@ -314,6 +394,33 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
                             context_menu(ui, entry, props.displays, &mut out, state);
                         });
                     }
+                    Node::Other(other) => {
+                        let path = other.path.as_str();
+                        let is_selected =
+                            props.selected_folder.is_none() && props.selected_other == Some(path);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::TreeItem,
+                                true,
+                                is_selected,
+                                other.name(),
+                            )
+                        });
+                        paint_other(ui, &p, rect, other, indent, is_selected, resp.hovered());
+                        if resp.double_clicked() {
+                            out.push(TreeAction::Other(OtherAction::Open, path.to_string()));
+                        } else if resp.clicked() {
+                            state.active = true;
+                            out.push(TreeAction::SelectOther(path.to_string()));
+                        }
+                        resp.context_menu(|ui| {
+                            if !is_selected {
+                                out.push(TreeAction::SelectOther(path.to_string()));
+                            }
+                            other_menu(ui, other, &mut out);
+                        });
+                        resp.on_hover_text("Double-click to open in the default app");
+                    }
                 }
             }
             // The empty part of the tree: the top of the project.
@@ -327,6 +434,8 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
             });
             bg.context_menu(|ui| folder_menu(ui, None, &mut out, state));
         });
+    // No row for the file this frame: there is nothing to scroll to.
+    state.reveal = None;
 
     // The drop indicator, then the drop itself on release.
     if let Some(dragged) = state.dragging.clone() {
@@ -359,13 +468,22 @@ pub fn show(ui: &mut Ui, state: &mut TreeState, props: &TreeProps<'_>) -> Vec<Tr
     // Arrow keys move the selection once the tree was clicked and nothing
     // else has the keyboard; F2 renames what is selected.
     if state.active && state.editing.is_none() && !ui.ctx().egui_wants_keyboard_input() {
-        let (up, down, rename) = ui.input(|i| {
+        let (up, down, rename, enter) = ui.input(|i| {
             (
                 i.key_pressed(Key::ArrowUp),
                 i.key_pressed(Key::ArrowDown),
                 i.key_pressed(Key::F2),
+                i.key_pressed(Key::Enter),
             )
         });
+        // An other file is opened with Enter, and has no rename.
+        let other = props
+            .selected_other
+            .filter(|_| props.selected_folder.is_none());
+        if let (true, Some(path)) = (enter, other) {
+            out.push(TreeAction::Other(OtherAction::Open, path.to_string()));
+        }
+        let rename = rename && other.is_none();
         if up {
             out.push(TreeAction::Step(-1));
         }
@@ -476,6 +594,7 @@ fn paint_row(
     selected: bool,
     hovered: bool,
     open: Option<bool>,
+    flash: f32,
 ) {
     let painter = ui.painter();
     if selected {
@@ -496,6 +615,14 @@ fn paint_row(
             laankit_egui::theme::shape(ui.ctx()).item_rect(rect),
             laankit_egui::theme::shape(ui.ctx()).item(),
             p.bg_item_hover,
+        );
+    }
+    // Show in Files Panel: the accent over the row, under its name.
+    if flash > 0.0 {
+        painter.rect_filled(
+            laankit_egui::theme::shape(ui.ctx()).item_rect(rect),
+            laankit_egui::theme::shape(ui.ctx()).item(),
+            p.accent.gamma_multiply(FLASH_STRENGTH * flash),
         );
     }
     let cy = rect.center().y;
@@ -560,6 +687,87 @@ fn paint_row(
     let font = FontId::proportional(13.0);
     let name = elide(ui, &entry.name, font.clone(), (right - left).max(0.0));
     painter.text(pos2(left, cy), Align2::LEFT_CENTER, name, font, color);
+}
+
+/// The row of a file that is not a note or a diagram: its type's icon and
+/// its name on disk, in the muted colour, so the files NoteLiner opens stand
+/// out.
+fn paint_other(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    other: &OtherFile,
+    indent: f32,
+    selected: bool,
+    hovered: bool,
+) {
+    let painter = ui.painter();
+    let shape = laankit_egui::theme::shape(ui.ctx());
+    if selected {
+        painter.rect_filled(shape.item_rect(rect), shape.item(), p.bg_selected);
+        if !shape.modern {
+            painter.vline(
+                rect.left() + 1.0,
+                rect.y_range(),
+                Stroke::new(2.0, p.accent),
+            );
+        }
+    } else if hovered {
+        painter.rect_filled(shape.item_rect(rect), shape.item(), p.bg_item_hover);
+    }
+    let cy = rect.center().y;
+    painter.text(
+        pos2(rect.left() + indent + 6.0, cy),
+        Align2::CENTER_CENTER,
+        other_icon(other.name()),
+        icons::font(12.0),
+        if selected { p.accent } else { p.text_muted },
+    );
+    let left = rect.left() + indent + 18.0;
+    let right = rect.right() - 10.0;
+    let color = if selected {
+        p.text_primary
+    } else {
+        p.text_muted
+    };
+    let font = FontId::proportional(13.0);
+    let name = elide(ui, other.name(), font.clone(), (right - left).max(0.0));
+    painter.text(pos2(left, cy), Align2::LEFT_CENTER, name, font, color);
+}
+
+/// The menu of a file that is not a note or a diagram.
+fn other_menu(ui: &mut Ui, other: &OtherFile, out: &mut Vec<TreeAction>) {
+    let mut act = |a: OtherAction| out.push(TreeAction::Other(a, other.path.clone()));
+    if menu_item(ui, other_icon(other.name()), "Open", None) {
+        act(OtherAction::Open);
+    }
+    if menu_item(ui, icons::FOLDER_OPEN, "Open in File System", None) {
+        act(OtherAction::OpenInFileSystem);
+    }
+    if menu_item(ui, icons::COPY, "Copy Path", None) {
+        act(OtherAction::CopyPath);
+    }
+}
+
+/// The icon of a file that is not a note or a diagram, by its extension.
+pub fn other_icon(name: &str) -> &'static str {
+    let ext = match name.rsplit_once('.') {
+        // A name such as `.env` has no extension.
+        Some((stem, ext)) if !stem.is_empty() => ext.to_lowercase(),
+        _ => String::new(),
+    };
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tif" | "tiff" => icons::IMAGE,
+        "pdf" => icons::FILE_PDF,
+        "doc" | "docx" | "odt" => icons::FILE_WORD,
+        "xls" | "xlsx" | "ods" => icons::FILE_EXCEL,
+        "csv" => icons::FILE_CSV,
+        "zip" | "gz" | "7z" | "tar" => icons::FILE_ZIPPER,
+        "mp3" | "wav" | "flac" | "ogg" => icons::FILE_AUDIO,
+        "mp4" | "mov" | "mkv" | "webm" => icons::FILE_VIDEO,
+        "json" | "html" | "xml" | "yaml" | "yml" | "toml" => icons::FILE_CODE,
+        _ => icons::FILE,
+    }
 }
 
 /// The inline rename input (`.rename-input`): Enter or leaving it commits,
@@ -823,8 +1031,46 @@ mod tests {
             hidden,
             selected: None,
             selected_folder: None,
+            others: &[],
+            selected_other: None,
             displays: &[],
         }
+    }
+
+    #[test]
+    fn other_files_have_an_icon_for_their_type() {
+        for (name, icon) in [
+            ("photo.PNG", icons::IMAGE),
+            ("drawing.svg", icons::IMAGE),
+            ("Budget 2026.pdf", icons::FILE_PDF),
+            ("letter.docx", icons::FILE_WORD),
+            ("sums.ods", icons::FILE_EXCEL),
+            ("rows.csv", icons::FILE_CSV),
+            ("backup.tar.gz", icons::FILE_ZIPPER),
+            ("song.flac", icons::FILE_AUDIO),
+            ("clip.webm", icons::FILE_VIDEO),
+            ("data.json", icons::FILE_CODE),
+            ("LICENSE", icons::FILE),
+            ("notes.xyz", icons::FILE),
+        ] {
+            assert_eq!(other_icon(name), icon, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_flash_fades_four_times_and_ends() {
+        assert_eq!(flash_strength(0.0), 1.0);
+        assert!((flash_strength(0.225) - 0.5).abs() < 0.01);
+        assert!(flash_strength(0.44) < 0.05);
+        // The second fade starts full again.
+        assert!(flash_strength(0.45) > 0.99);
+        assert!(flash_strength(0.89) < 0.05);
+        assert!(flash_strength(0.9) > 0.99);
+        assert!(flash_strength(1.35) > 0.99);
+        assert!(flash_strength(1.79) < 0.05);
+        assert_eq!(flash_strength(FLASH_SECS), 0.0);
+        assert_eq!(flash_strength(5.0), 0.0);
+        assert_eq!(flash_strength(-1.0), 0.0);
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub struct SettingsState {
     /// The open project's folder, shown with a button to open it.
     pub project_folder: Option<String>,
     pub write_frontmatter: bool,
+    pub files_show_others: bool,
     pub spell_check: bool,
     pub editor_font: EditorFont,
     pub diagram_font: EditorFont,
@@ -82,6 +83,7 @@ impl SettingsState {
             custom_titlebar_initial: built_with_titlebar,
             project_folder: None,
             write_frontmatter: prefs.write_frontmatter,
+            files_show_others: prefs.files_show_others,
             spell_check: prefs.spell_check,
             editor_font: prefs.editor_font,
             diagram_font: prefs.diagram_font,
@@ -216,6 +218,25 @@ fn ui_tab(
             out.push(SettingsAction::Restart);
         }
     });
+    settings::setting_group(
+        ui,
+        "Files",
+        Some("Lists the files in the project's folders that are not notes or diagrams, such as PDFs and pictures. NoteLiner opens them in the system's default app."),
+        |ui| {
+            if settings::toggle_option(
+                ui,
+                "Show other files",
+                &mut state.files_show_others,
+                true,
+            )
+            .changed()
+            {
+                out.push(SettingsAction::SetPrefs(
+                    json!({ "filesShowOthers": state.files_show_others }),
+                ));
+            }
+        },
+    );
 }
 
 /// Where the project is, and what NoteLiner writes into its notes.

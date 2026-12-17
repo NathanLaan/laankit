@@ -53,6 +53,9 @@ pub struct Prefs {
     /// font's own.
     pub editor_line_height: Option<f32>,
     pub files_sort_mode: String,
+    /// The Files pane lists the files that are not notes or diagrams
+    /// (`filesShowOthers`).
+    pub files_show_others: bool,
     pub command_recents: Vec<String>,
     /// Diagrams: whether the canvas grid shows (`diagramShowGrid`).
     pub diagram_show_grid: bool,
@@ -94,6 +97,7 @@ impl Default for Prefs {
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             editor_line_height: None,
             files_sort_mode: "name-asc".into(),
+            files_show_others: true,
             command_recents: Vec::new(),
             present_display: None,
             diagram_show_grid: true,
@@ -195,6 +199,7 @@ impl Paths {
                 .and_then(Value::as_str)
                 .unwrap_or("name-asc")
                 .to_string(),
+            files_show_others: flag("filesShowOthers", true),
             command_recents: strings("commandRecents"),
             present_display: m.get("presentDisplay").and_then(|d| {
                 let side = |k: &str| d.get(k).and_then(Value::as_u64).map(|v| v as u32);

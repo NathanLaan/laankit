@@ -82,6 +82,8 @@ pub enum Act {
     AddTag,
     TogglePreview,
     ToggleSidebar,
+    /// Scrolls the FILES pane to the open file and flashes its row.
+    ShowInFiles,
     ToggleToolbar,
     ToggleOutline,
     ToggleTags,
@@ -709,6 +711,16 @@ pub fn registry() -> Registry<Act, View> {
     );
     r.register(
         view(
+            "view.showInFiles",
+            "Show in Files Panel",
+            Act::ShowInFiles,
+            Binding::physical(alt, Key::F),
+            "Ctrl+Alt+F",
+        )
+        .when(has_selection),
+    );
+    r.register(
+        view(
             "view.toggleToolbar",
             "Toggle Toolbar",
             Act::ToggleToolbar,
@@ -1103,6 +1115,7 @@ mod tests {
             "Ctrl+Shift++",
             "Ctrl+P",
             "Ctrl+E",
+            "Ctrl+Alt+F",
             "Ctrl+Shift+E",
             "Ctrl+Shift+O",
             "Ctrl+Shift+T",
